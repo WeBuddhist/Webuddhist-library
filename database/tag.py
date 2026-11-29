@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, LiteralString
 
 from errors import DataConflictError, DataNotFoundError, DataValidationError, ForbiddenError
@@ -225,3 +226,89 @@ async def untag_segment(
     tx: AsyncManagedTransaction, segment_id: str, tag_id: str, application: str | None = None
 ) -> None:
     await _set_tag(tx, "Segment", segment_id, tag_id, application, attach=False)
+
+
+COUNT_APPLICATION_TAGS_QUERY: LiteralString = """
+RETURN count { (:Tag)-[:BELONGS_TO]->(:Application {id: $application}) } AS count
+"""
+SOURCE_TAG_IDS_QUERY: LiteralString = """
+MATCH (t:Tag)-[:BELONGS_TO]->(:Application {id: $application})
+RETURN t.id AS id ORDER BY id
+"""
+SOURCE_TAGS_QUERY: LiteralString = f"""
+MATCH (t:Tag) WHERE t.id IN $tag_ids
+RETURN t.id AS id,
+       {nomen.localized_map("(t)-[:HAS_TITLE]->(:Nomen)")} AS title,
+       {nomen.optional_localized_map("(t)-[:HAS_DESCRIPTION]->(:Nomen)")} AS description
+ORDER BY id
+"""
+COPY_TAG_LINKS_QUERY: LiteralString = """
+UNWIND $pairs AS pair
+MATCH (source_tag:Tag {id: pair.source})
+MATCH (target_tag:Tag {id: pair.target})
+CALL (source_tag, target_tag) {
+    MATCH (w:Work)-[:HAS_TAG]->(source_tag)
+    MERGE (w)-[:HAS_TAG]->(target_tag)
+    RETURN collect(w.id) AS work_ids
+}
+CALL (source_tag, target_tag) {
+    MATCH (s:Segment)-[:HAS_TAG]->(source_tag)
+    MERGE (s)-[:HAS_TAG]->(target_tag)
+    RETURN count(s) AS segment_links
+}
+RETURN work_ids, segment_links
+"""
+
+
+@dataclass(frozen=True)
+class TagCopy:
+    """What copy_to_application created. work_ids are the distinct works that gained a tag."""
+
+    tags: int
+    work_links: int
+    segment_links: int
+    work_ids: list[str]
+
+
+@writing
+async def copy_to_application(tx: AsyncManagedTransaction, source: str, target: str) -> TagCopy:
+    """Give the target application its own copy of every source tag, on the same works and segments.
+
+    Each copy is a new Tag with its own title and description names, so the two applications
+    curate independently afterwards. The target must have no tags yet: a second run would
+    otherwise re-add works the target had untagged since the first.
+    """
+    if source == target:
+        raise DataValidationError("Source and target application must differ")
+    for application in (source, target):
+        await require_node(tx, "Application", application, DataNotFoundError(f"Application '{application}' not found"))
+    await lock_nodes(tx, "Application", sorted([source, target]))
+    record = await (await tx.run(COUNT_APPLICATION_TAGS_QUERY, application=target)).single(strict=True)
+    if record["count"]:
+        raise DataConflictError(
+            f"Application '{target}' already has {record['count']} tag(s); "
+            "copying only seeds an application without tags"
+        )
+
+    tag_ids = await (await tx.run(SOURCE_TAG_IDS_QUERY, application=source)).value("id")
+    await lock_nodes(tx, "Tag", tag_ids)
+    pairs = []
+    for row in await (await tx.run(SOURCE_TAGS_QUERY, tag_ids=tag_ids)).data():
+        copy_id = await create_id(
+            tx,
+            CREATE_QUERY,
+            "tag_id",
+            tag_id=generate_id(),
+            application=target,
+            nomen_id=await nomen.create(tx, row["title"]),
+            description_nomen_id=await nomen.create_optional(tx, row["description"]),
+        )
+        pairs.append({"source": row["id"], "target": copy_id})
+
+    links = await (await tx.run(COPY_TAG_LINKS_QUERY, pairs=pairs)).data()
+    return TagCopy(
+        tags=len(pairs),
+        work_links=sum(len(link["work_ids"]) for link in links),
+        segment_links=sum(link["segment_links"] for link in links),
+        work_ids=sorted({work_id for link in links for work_id in link["work_ids"]}),
+    )
