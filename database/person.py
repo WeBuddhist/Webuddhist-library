@@ -5,14 +5,14 @@ from models.person import PersonInput, PersonOutput
 
 from . import nomen
 from .cypher import match_in_id_order
+from .database import Database
 from .locking import lock_nodes
 from .repository import (
-    SessionSource,
     create_id,
+    fetch_all,
     fetch_one,
     fetch_record,
     on_constraint_violation,
-    query_all,
     raise_if_blockers,
     reading,
     set_properties,
@@ -78,17 +78,19 @@ async def get(tx: AsyncManagedTransaction, person_id: str) -> PersonOutput:
     )
 
 
-async def get_by_ids(db: SessionSource, person_ids: list[str]) -> list[PersonOutput]:
+@reading
+async def get_by_ids(tx: AsyncManagedTransaction, person_ids: list[str]) -> list[PersonOutput]:
     if not person_ids:
         return []
-    return await query_all(db, GET_BY_IDS_QUERY, PersonOutput, field="person", ids=person_ids)
+    return await fetch_all(tx, GET_BY_IDS_QUERY, PersonOutput, field="person", ids=person_ids)
 
 
+@reading
 async def get_all(
-    db: SessionSource, offset: int = 0, limit: int = 20, filters: PersonFilter | None = None
+    tx: AsyncManagedTransaction, offset: int = 0, limit: int = 20, filters: PersonFilter | None = None
 ) -> list[PersonOutput]:
-    return await query_all(
-        db,
+    return await fetch_all(
+        tx,
         GET_ALL_QUERY,
         PersonOutput,
         field="person",
@@ -99,7 +101,7 @@ async def get_all(
     )
 
 
-async def create(db: SessionSource, person: PersonInput) -> str:
+async def create(db: Database, person: PersonInput) -> str:
 
     async def create_transaction(tx: AsyncManagedTransaction) -> str:
         person_id = generate_id()
@@ -119,7 +121,7 @@ async def create(db: SessionSource, person: PersonInput) -> str:
         return await db.write(create_transaction)
 
 
-async def update(db: SessionSource, person_id: str, patch: PersonPatch) -> PersonOutput:
+async def update(db: Database, person_id: str, patch: PersonPatch) -> PersonOutput:
 
     async def update_transaction(tx: AsyncManagedTransaction) -> PersonOutput:
         await lock_nodes(tx, "Person", [person_id])

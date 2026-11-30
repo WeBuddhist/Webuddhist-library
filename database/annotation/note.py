@@ -1,8 +1,9 @@
 from typing import TYPE_CHECKING, LiteralString
 
 from database.content_state import touch_edition
+from database.database import Database
 from database.excerpt import read_annotations
-from database.repository import SessionSource, query_one, writing
+from database.repository import fetch_one, reading, writing
 from models.annotation import FootnoteInput, NoteInput, NoteOutput, Span
 from models.enums import NoteType
 
@@ -83,9 +84,10 @@ async def delete(tx: AsyncManagedTransaction, note_id: str, note_type: NoteType 
     await tx.run(DELETE_QUERY, note_id=note_id, note_type=str(note_type))
 
 
-async def get(db: SessionSource, note_id: str, note_type: NoteType = NoteType.DURCHEN) -> NoteOutput:
-    return await query_one(
-        db,
+@reading
+async def get(tx: AsyncManagedTransaction, note_id: str, note_type: NoteType = NoteType.DURCHEN) -> NoteOutput:
+    return await fetch_one(
+        tx,
         GET_BY_ID_QUERY,
         NoteOutput,
         f"Note with ID '{note_id}' not found",
@@ -94,14 +96,14 @@ async def get(db: SessionSource, note_id: str, note_type: NoteType = NoteType.DU
     )
 
 
-async def get_all(db: SessionSource, edition_id: str, note_type: NoteType = NoteType.DURCHEN) -> list[NoteOutput]:
+async def get_all(db: Database, edition_id: str, note_type: NoteType = NoteType.DURCHEN) -> list[NoteOutput]:
     """An excerpt edition gets the source's notes that lie wholly inside one of its spans."""
     return await db.read(
         read_annotations, edition_id, GET_BY_EDITION_ID_QUERY, NoteOutput, whole=True, note_type=str(note_type)
     )
 
 
-async def add_durchen(db: SessionSource, edition_id: str, note: NoteInput) -> str:
+async def add_durchen(db: Database, edition_id: str, note: NoteInput) -> str:
     return await add(db, edition_id, note, NoteType.DURCHEN)
 
 

@@ -3,7 +3,8 @@ from typing import TYPE_CHECKING, LiteralString
 from neo4j.exceptions import ResultNotSingleError
 
 from database.content_state import read_value, touch_annotation, touch_edition
-from database.repository import SessionSource, query_one, writing
+from database.database import Database
+from database.repository import fetch_one, reading, writing
 from errors import DataConflictError
 from identifier import generate_id
 from models.annotation import PaginationInput, PaginationOutput, Volume
@@ -112,9 +113,10 @@ async def delete(tx: AsyncManagedTransaction, pagination_id: str) -> None:
     await tx.run(DELETE_QUERY, pagination_id=pagination_id)
 
 
-async def get(db: SessionSource, pagination_id: str) -> PaginationOutput:
-    return await query_one(
-        db,
+@reading
+async def get(tx: AsyncManagedTransaction, pagination_id: str) -> PaginationOutput:
+    return await fetch_one(
+        tx,
         GET_BY_ID_QUERY,
         PaginationOutput,
         f"Pagination with ID '{pagination_id}' not found",
@@ -122,7 +124,7 @@ async def get(db: SessionSource, pagination_id: str) -> PaginationOutput:
     )
 
 
-async def get_all(db: SessionSource, edition_id: str) -> PaginationOutput | None:
+async def get_all(db: Database, edition_id: str) -> PaginationOutput | None:
 
     async def read(tx: AsyncManagedTransaction) -> PaginationOutput | None:
         result = await tx.run(GET_BY_EDITION_ID_QUERY, edition_id=edition_id)

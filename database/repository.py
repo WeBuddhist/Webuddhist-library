@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Mapping
 from contextlib import contextmanager
 from functools import wraps
-from typing import Any, Concatenate, LiteralString, Protocol, runtime_checkable
+from typing import Any, Concatenate, LiteralString
 
 from neo4j import AsyncManagedTransaction, Record
 from neo4j.exceptions import ConstraintError
@@ -9,27 +9,17 @@ from pydantic import BaseModel
 
 from errors import DataConflictError, DataNotFoundError, OpenPechaError
 
-type TransactionWork[R, **P] = Callable[Concatenate[AsyncManagedTransaction, P], Awaitable[R]]
+from .database import Database, TransactionWork
 
-
-@runtime_checkable
-class SessionSource(Protocol):
-    async def read[R, **P](self, work: TransactionWork[R, P], /, *args: P.args, **kwargs: P.kwargs) -> R: ...
-
-    async def write[R, **P](self, work: TransactionWork[R, P], /, *args: P.args, **kwargs: P.kwargs) -> R: ...
-
-    async def query(self, query: LiteralString, /, *, write: bool = False, **params: Any) -> list[Record]: ...  # noqa: ANN401
-
-
-type SessionWork[R, **P] = Callable[Concatenate[SessionSource | AsyncManagedTransaction, P], Awaitable[R]]
+type SessionWork[R, **P] = Callable[Concatenate[Database | AsyncManagedTransaction, P], Awaitable[R]]
 
 
 def reading[R, **P](fn: TransactionWork[R, P]) -> SessionWork[R, P]:
     """`await fn(db, …)` runs a read transaction; `await fn(tx, …)` uses the open one."""
 
     @wraps(fn)
-    async def wrapper(db_or_tx: SessionSource | AsyncManagedTransaction, /, *args: P.args, **kwargs: P.kwargs) -> R:
-        if isinstance(db_or_tx, SessionSource):
+    async def wrapper(db_or_tx: Database | AsyncManagedTransaction, /, *args: P.args, **kwargs: P.kwargs) -> R:
+        if isinstance(db_or_tx, Database):
             return await db_or_tx.read(fn, *args, **kwargs)
         return await fn(db_or_tx, *args, **kwargs)
 
@@ -40,8 +30,8 @@ def writing[R, **P](fn: TransactionWork[R, P]) -> SessionWork[R, P]:
     """`await fn(db, …)` runs a write transaction; `await fn(tx, …)` uses the open one."""
 
     @wraps(fn)
-    async def wrapper(db_or_tx: SessionSource | AsyncManagedTransaction, /, *args: P.args, **kwargs: P.kwargs) -> R:
-        if isinstance(db_or_tx, SessionSource):
+    async def wrapper(db_or_tx: Database | AsyncManagedTransaction, /, *args: P.args, **kwargs: P.kwargs) -> R:
+        if isinstance(db_or_tx, Database):
             return await db_or_tx.write(fn, *args, **kwargs)
         return await fn(db_or_tx, *args, **kwargs)
 
@@ -128,39 +118,7 @@ def on_constraint_violation(
         raise error(message or str(exc)) from exc
 
 
-async def query_record(db: SessionSource, query: LiteralString, not_found: str, /, **params: Any) -> Record:  # noqa: ANN401
-    records = await db.query(query, **params)
-    if not records:
-        raise DataNotFoundError(not_found)
-    return records[0]
-
-
-async def query_one[M: BaseModel](
-    db: SessionSource,
-    query: LiteralString,
-    model: type[M],
-    not_found: str,
-    /,
-    *,
-    field: str | None = None,
-    **params: Any,  # noqa: ANN401
-) -> M:
-    return _validate(model, await query_record(db, query, not_found, **params), field)
-
-
-async def query_all[M: BaseModel](
-    db: SessionSource,
-    query: LiteralString,
-    model: type[M],
-    /,
-    *,
-    field: str | None = None,
-    **params: Any,  # noqa: ANN401
-) -> list[M]:
-    return [_validate(model, record, field) for record in await db.query(query, **params)]
-
-
-async def iter_id_batches(db: SessionSource, query: LiteralString) -> AsyncIterator[list[Record]]:
+async def iter_id_batches(db: Database, query: LiteralString) -> AsyncIterator[list[Record]]:
     """The query selects IDs greater than $after and returns one row per ID, aliased as id."""
     after = ""
     while rows := await db.query(query + "\nORDER BY id LIMIT 100", after=after):

@@ -10,12 +10,10 @@ from . import nomen
 from .content_state import ContentState, advance_revision, read_state, read_value
 from .locking import lock_nodes
 from .repository import (
-    SessionSource,
     create_id,
     fetch_all,
     fetch_one,
     fetch_record,
-    query_record,
     reading,
     require_node,
     set_properties,
@@ -192,10 +190,11 @@ async def get_all_by_edition(tx: AsyncManagedTransaction, edition_id: str) -> li
     return await fetch_all(tx, GET_BY_EDITION_ID_QUERY, RecordingOutput, field="recording", edition_id=edition_id)
 
 
-async def get_storage_location(db: SessionSource, recording_id: str) -> str:
+@reading
+async def get_storage_location(tx: AsyncManagedTransaction, recording_id: str) -> str:
     """Return the immutable audio-object key stored with the recording."""
     not_found = f"Recording with ID '{recording_id}' not found"
-    record = await query_record(db, GET_STORAGE_KEY_QUERY, not_found, recording_id=recording_id)
+    record = await fetch_record(tx, GET_STORAGE_KEY_QUERY, not_found, recording_id=recording_id)
     return record["key"]
 
 

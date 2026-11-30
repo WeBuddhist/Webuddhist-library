@@ -11,6 +11,7 @@ import pytest
 from pydantic import MISSING
 
 import database.annotation.single_span as single_span_module
+from database.database import Database
 from database import (
     api_key,
     application,
@@ -101,7 +102,7 @@ class FakeTransaction:
         return TrackingResult(self.default_record)
 
 
-class FakeDatabase:
+class FakeDatabase(Database):
     def __init__(self, tx):
         self.tx = tx
 
@@ -321,16 +322,13 @@ async def test_person_create_strictly_returns_neo4j_id(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("translation_of", "commentary_of", "create_query"),
-    [
-        (None, None, text_database.CREATE_STANDALONE_QUERY),
-        ("target-text-id", None, text_database.CREATE_TRANSLATION_QUERY),
-        (None, "target-text-id", text_database.CREATE_COMMENTARY_QUERY),
-    ],
+    ("translation_of", "commentary_of"),
+    [(None, None), ("target-text-id", None), (None, "target-text-id")],
 )
-async def test_text_create_strictly_returns_neo4j_id(monkeypatch, translation_of, commentary_of, create_query):
+async def test_text_create_strictly_returns_neo4j_id(monkeypatch, translation_of, commentary_of):
+    create_query = text_database.CREATE_QUERY
     monkeypatch.setattr(text_database, "_validate_related_text", AsyncMock())
-    monkeypatch.setattr(text_database, "validate_text_creation", AsyncMock())
+    monkeypatch.setattr(text_database.contribution, "validate_contribution_references", AsyncMock())
     monkeypatch.setattr(language, "validate_language_code_exists", AsyncMock())
     monkeypatch.setattr(category_database, "validate_category_exists", AsyncMock())
     monkeypatch.setattr(nomen, "create", AsyncMock(return_value="nomen-id"))

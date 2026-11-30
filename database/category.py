@@ -9,7 +9,7 @@ from models.category import CategoryOutput
 
 from . import nomen
 from .locking import lock_nodes
-from .repository import SessionSource, fetch_one, fetch_record, query_all, raise_if_blockers, reading, require
+from .repository import fetch_all, fetch_one, fetch_record, raise_if_blockers, reading, require
 from .tag import find_existing_title_query, validate_unique_title
 
 if TYPE_CHECKING:
@@ -151,9 +151,10 @@ async def validate_category_exists(
         raise ForbiddenError("Category belongs to another application")
 
 
-async def get_all(db: SessionSource, application: str, parent_id: str | None = None) -> list[CategoryOutput]:
+@reading
+async def get_all(tx: AsyncManagedTransaction, application: str, parent_id: str | None = None) -> list[CategoryOutput]:
     query = GET_CHILDREN_QUERY if parent_id else GET_ROOTS_QUERY
-    return await query_all(db, query, CategoryOutput, field="category", application=application, parent_id=parent_id)
+    return await fetch_all(tx, query, CategoryOutput, field="category", application=application, parent_id=parent_id)
 
 
 @writing

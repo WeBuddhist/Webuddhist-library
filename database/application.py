@@ -2,11 +2,12 @@ from typing import TYPE_CHECKING, LiteralString
 
 from database.repository import create_id, writing
 
+from .database import Database
 from .repository import (
-    SessionSource,
     fetch_record,
     on_constraint_violation,
     raise_if_blockers,
+    reading,
 )
 
 if TYPE_CHECKING:
@@ -28,12 +29,12 @@ RETURN id
 """
 
 
-async def exists(db: SessionSource, application_id: str) -> bool:
-    [record] = await db.query(EXISTS_QUERY, application_id=application_id)
-    return record["exists"]
+@reading
+async def exists(tx: AsyncManagedTransaction, application_id: str) -> bool:
+    return (await (await tx.run(EXISTS_QUERY, application_id=application_id)).single(strict=True))["exists"]
 
 
-async def create(db: SessionSource, application_id: str, name: str) -> str:
+async def create(db: Database, application_id: str, name: str) -> str:
     with on_constraint_violation():
         return await db.write(create_id, CREATE_QUERY, "id", application_id=application_id, name=name)
 

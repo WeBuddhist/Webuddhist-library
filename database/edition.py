@@ -12,7 +12,7 @@ from . import excerpt, nomen, span
 from . import text as text_database
 from .content_state import ContentState, advance_revision, lock_connected_editions, read_state
 from .locking import lock_nodes
-from .repository import SessionSource, create_id, fetch_all, query_all, query_one, reading, require_node, writing
+from .repository import create_id, fetch_all, fetch_one, reading, require_node, writing
 from .schema import SCHEMA
 
 if TYPE_CHECKING:
@@ -178,9 +178,10 @@ async def _create(
     )
 
 
-async def get(db: SessionSource, edition_id: str) -> EditionOutput:
-    return await query_one(
-        db,
+@reading
+async def get(tx: AsyncManagedTransaction, edition_id: str) -> EditionOutput:
+    return await fetch_one(
+        tx,
         GET_BY_ID_QUERY,
         EditionOutput,
         f"Edition with ID '{edition_id}' not found",
@@ -189,9 +190,10 @@ async def get(db: SessionSource, edition_id: str) -> EditionOutput:
     )
 
 
-async def get_related(db: SessionSource, edition_id: str) -> list[EditionOutput]:
+@reading
+async def get_related(tx: AsyncManagedTransaction, edition_id: str) -> list[EditionOutput]:
     """Find all editions related through alignment or text relationships."""
-    return await query_all(db, GET_RELATED_QUERY, EditionOutput, field="edition", edition_id=edition_id)
+    return await fetch_all(tx, GET_RELATED_QUERY, EditionOutput, field="edition", edition_id=edition_id)
 
 
 @writing

@@ -37,12 +37,19 @@ async def test_alias_cutover_and_rollback_retain_old_indexes(
         batches = []
 
         async def query(statement, **params):
-            if "ids" in params:
-                batches.append(params["ids"])
             return [row async for row in await tx.run(statement, **params)]
+
+        read_outside = db.read
+
+        async def read(work, *args, **kwargs):
+            if work.__name__ != "get_by_ids":
+                return await read_outside(work, *args, **kwargs)
+            batches.append(args[0])
+            return await work(tx, *args, **kwargs)
 
         with monkeypatch.context() as patch:
             patch.setattr(db, "query", query)
+            patch.setattr(db, "read", read)
             first = await rebuild(db, storage, client, catalog_alias, content_alias)
         await tx.rollback()
     assert batches == list(catalog_ids.values())

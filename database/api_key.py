@@ -5,7 +5,8 @@ from typing import TYPE_CHECKING, LiteralString
 
 from errors import DataNotFoundError
 
-from .repository import SessionSource
+from .database import Database
+from .repository import reading, writing
 
 if TYPE_CHECKING:
     from neo4j import AsyncManagedTransaction
@@ -55,7 +56,7 @@ def _generate_api_key() -> str:
 
 
 async def create(
-    db: SessionSource, key_id: str, name: str, email: str, application_id: str | None = None
+    db: Database, key_id: str, name: str, email: str, application_id: str | None = None
 ) -> tuple[str, str]:
     """Return the key ID and the raw key, which is not stored and so cannot be shown again."""
     raw_key = _generate_api_key()
@@ -80,23 +81,30 @@ async def create(
     return (await db.write(write), raw_key)
 
 
-async def validate_key(db: SessionSource, raw_key: str) -> dict | None:
+@reading
+async def validate_key(tx: AsyncManagedTransaction, raw_key: str) -> dict | None:
     """The active key's `id` and `bound_application_id`, or None for an unknown or revoked key."""
-    records = await db.query(VALIDATE_KEY_QUERY, api_key_hash=_hash_key(raw_key))
-    return records[0].data() if records else None
+    record = await (await tx.run(VALIDATE_KEY_QUERY, api_key_hash=_hash_key(raw_key))).single()
+    return record.data() if record else None
 
 
-async def revoke(db: SessionSource, key_id: str) -> bool:
+@writing
+async def revoke(tx: AsyncManagedTransaction, key_id: str) -> bool:
     """Return whether the key exists."""
-    return bool(await db.query(REVOKE_QUERY, write=True, key_id=key_id))
+    return await (await tx.run(REVOKE_QUERY, key_id=key_id)).single() is not None
 
 
-async def rotate_key(db: SessionSource, key_id: str) -> str | None:
+async def rotate_key(db: Database, key_id: str) -> str | None:
     """Replace the key's value and reactivate it; return the new raw key, or None for an unknown key."""
     raw_key = _generate_api_key()
-    found = await db.query(ROTATE_KEY_QUERY, write=True, key_id=key_id, api_key_hash=_hash_key(raw_key))
-    return raw_key if found else None
+    return raw_key if await _replace_hash(db, key_id, _hash_key(raw_key)) else None
 
 
-async def list_all(db: SessionSource) -> list[dict]:
-    return [record.data() for record in await db.query(LIST_QUERY)]
+@writing
+async def _replace_hash(tx: AsyncManagedTransaction, key_id: str, api_key_hash: str) -> bool:
+    return await (await tx.run(ROTATE_KEY_QUERY, key_id=key_id, api_key_hash=api_key_hash)).single() is not None
+
+
+@reading
+async def list_all(tx: AsyncManagedTransaction) -> list[dict]:
+    return await (await tx.run(LIST_QUERY)).data()

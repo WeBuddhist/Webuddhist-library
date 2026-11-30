@@ -12,14 +12,12 @@ from models.text import TextBase, TextInput, TextOutput, TextPatch
 from . import category, contribution, nomen, tag
 from . import language as language_database
 from .cypher import application_tag_ids, has_language, match_in_id_order, replace_language, replace_license
+from .database import Database
 from .repository import (
-    SessionSource,
     fetch_all,
     fetch_one,
     fetch_record,
     on_constraint_violation,
-    query_all,
-    query_record,
     raise_if_blockers,
     reading,
     set_properties,
@@ -121,27 +119,20 @@ MERGE (e)-[:HAS_TITLE]->(n)
 MERGE (e)-[:HAS_LICENSE]->(license)
 RETURN e.id AS text_id, w.id AS work_id
 """
-CREATE_STANDALONE_QUERY: LiteralString = f"""
-OPTIONAL MATCH (whole:Text {{id: $target_id}})
-CREATE (w:Work {{id: $work_id}})
+# A translation joins its source's Work; any other text founds a Work of its own as its original.
+CREATE_QUERY: LiteralString = f"""
+OPTIONAL MATCH (target:Text {{id: coalesce($translation_of, $commentary_of, $part_of)}})
+CALL (target) {{
+    WHEN $translation_of IS NOT NULL THEN {{ MATCH (target)-[:TEXT_OF]->(w:Work) RETURN w }}
+    ELSE {{ CREATE (w:Work {{id: $work_id}}) RETURN w }}
+}}
 CREATE (e:Text {{id: $text_id, bdrc: $bdrc, wiki: $wiki, date: $date}})
-MERGE (e)-[:TEXT_OF {{original: $original}}]->(w)
-CALL (*) {{ WHEN whole IS NOT NULL THEN {{ CREATE (e)-[:PART_OF]->(whole) }} }}
-{_CREATE_TEXT_LINKS}
-"""
-CREATE_TRANSLATION_QUERY: LiteralString = f"""
-MATCH (target:Text {{id: $target_id}})-[:TEXT_OF]->(w:Work)
-CREATE (e:Text {{id: $text_id, bdrc: $bdrc, wiki: $wiki, date: $date}})
-MERGE (e)-[:TEXT_OF {{original: false}}]->(w)
-MERGE (e)-[:TRANSLATION_OF]->(target)
-{_CREATE_TEXT_LINKS}
-"""
-CREATE_COMMENTARY_QUERY: LiteralString = f"""
-MATCH (target:Text {{id: $target_id}})
-CREATE (w:Work {{id: $work_id}})
-CREATE (e:Text {{id: $text_id, bdrc: $bdrc, wiki: $wiki, date: $date}})
-MERGE (e)-[:COMMENTARY_OF]->(target)
-MERGE (e)-[:TEXT_OF {{original: true}}]->(w)
+MERGE (e)-[:TEXT_OF {{original: $translation_of IS NULL}}]->(w)
+CALL (e, target) {{
+    WHEN $translation_of IS NOT NULL THEN {{ CREATE (e)-[:TRANSLATION_OF]->(target) }}
+    WHEN $commentary_of IS NOT NULL THEN {{ CREATE (e)-[:COMMENTARY_OF]->(target) }}
+    WHEN $part_of IS NOT NULL THEN {{ CREATE (e)-[:PART_OF]->(target) }}
+}}
 {_CREATE_TEXT_LINKS}
 """
 GET_WORK_ID_QUERY: LiteralString = """
@@ -212,28 +203,25 @@ async def create_in_transaction(
 ) -> str:
     text_id = text_id or generate_id()
     await _validate_related_text(tx, text)
-    work_id = generate_id()
-    await validate_text_creation(tx, text)
+    await contribution.validate_contribution_references(tx, text.contributions)
     language_code = await language_database.validated_language_code(tx, text.language)
     alt_titles = [title.root for title in text.alt_titles or []]
     title_nomen_id = await nomen.create(tx, text.title.root, alt_titles)
-    params: dict[str, Any] = {
-        "text_id": text_id,
-        "bdrc": text.bdrc,
-        "wiki": text.wiki,
-        "date": text.date,
-        "language_code": language_code,
-        "bcp47_tag": text.language,
-        "title_nomen_id": title_nomen_id,
-        "target_id": text.translation_of or text.commentary_of or text.part_of,
-        "license": text.license.value,
-    }
-    if text.commentary_of:
-        result = await tx.run(CREATE_COMMENTARY_QUERY, work_id=work_id, **params)
-    elif text.translation_of:
-        result = await tx.run(CREATE_TRANSLATION_QUERY, **params)
-    else:
-        result = await tx.run(CREATE_STANDALONE_QUERY, work_id=work_id, original=True, **params)
+    result = await tx.run(
+        CREATE_QUERY,
+        text_id=text_id,
+        work_id=generate_id(),
+        bdrc=text.bdrc,
+        wiki=text.wiki,
+        date=text.date,
+        language_code=language_code,
+        bcp47_tag=text.language,
+        title_nomen_id=title_nomen_id,
+        translation_of=text.translation_of,
+        commentary_of=text.commentary_of,
+        part_of=text.part_of,
+        license=text.license.value,
+    )
     record = await result.single(strict=True)
     created_text_id = str(record["text_id"])
     work_id = str(record["work_id"])
@@ -245,7 +233,7 @@ async def create_in_transaction(
     return created_text_id
 
 
-async def create(db: SessionSource, text: TextInput, application: str | None = None) -> str:
+async def create(db: Database, text: TextInput, application: str | None = None) -> str:
     with on_constraint_violation():
         return await db.write(create_in_transaction, text, application=application)
 
@@ -290,47 +278,25 @@ async def _set_category(
     await fetch_record(tx, UPDATE_CATEGORY_QUERY, not_found, work_id=work_id, category_id=category_id)
 
 
-async def validate_text_creation(tx: AsyncManagedTransaction, text: TextInput) -> None:
-    await validate_text_title_unique(tx, dict(text.title.root), text.language)
-    await contribution.validate_contribution_references(tx, text.contributions)
-
-
-async def validate_text_title_unique(tx: AsyncManagedTransaction, title: dict[str, str], text_language: str) -> None:
-    """Ensure no text in the same language has the same title text and language combination."""
-    base_language = base_language_code(text_language)
-    titles_list = [
-        {"text": text, "lang": lang} for lang, text in title.items() if base_language_code(lang) == base_language
-    ]
-    if not titles_list:
-        return
-    query = """
-    UNWIND $titles AS item
-    MATCH (lang:Language)<-[:HAS_LANGUAGE]-(:Text)-[:HAS_TITLE]->(:Nomen)
-        -[:HAS_LOCALIZATION]->(lt:LocalizedText {text: item.text})-[rel:HAS_LANGUAGE]->(lang)
-    WHERE toLower(coalesce(rel.bcp47, lang.code)) = toLower(item.lang)
-    RETURN item.text AS text, item.lang AS lang
-    LIMIT 1
-    """
-    result = await tx.run(query, titles=titles_list)
-    record = await result.single()
-    if record:
-        raise DataValidationError(f"Text with title '{record['text']}' in language '{record['lang']}' already exists")
-
-
-async def get_by_ids(db: SessionSource, text_ids: list[str], application: str | None = None) -> list[TextOutput]:
+@reading
+async def get_by_ids(
+    tx: AsyncManagedTransaction, text_ids: list[str], application: str | None = None
+) -> list[TextOutput]:
     if not text_ids:
         return []
-    return await query_all(db, GET_BY_IDS_QUERY, TextOutput, field="text", ids=text_ids, application=application)
+    return await fetch_all(tx, GET_BY_IDS_QUERY, TextOutput, field="text", ids=text_ids, application=application)
 
 
-async def get_work_id(db: SessionSource, text_id: str) -> str:
+@reading
+async def get_work_id(tx: AsyncManagedTransaction, text_id: str) -> str:
     not_found = f"Text with ID '{text_id}' not found or has no associated Work"
-    return (await query_record(db, GET_WORK_ID_QUERY, not_found, text_id=text_id))["work_id"]
+    return (await fetch_record(tx, GET_WORK_ID_QUERY, not_found, text_id=text_id))["work_id"]
 
 
-async def get_work_text_ids(db: SessionSource, source: Literal["work", "text"], source_id: str) -> list[str]:
+@reading
+async def get_work_text_ids(tx: AsyncManagedTransaction, source: Literal["work", "text"], source_id: str) -> list[str]:
     """List texts in the work identified by its own ID or a member text's ID."""
-    records = await db.query(
+    result = await tx.run(
         """
             MATCH (t:Text)-[:TEXT_OF]->(w:Work)
             WHERE w.id = $work_id OR EXISTS { (:Text {id: $text_id})-[:TEXT_OF]->(w) }
@@ -339,7 +305,7 @@ async def get_work_text_ids(db: SessionSource, source: Literal["work", "text"], 
         work_id=source_id if source == "work" else None,
         text_id=source_id if source == "text" else None,
     )
-    return [record["id"] for record in records]
+    return await result.value("id")
 
 
 @reading
@@ -381,7 +347,7 @@ async def delete(tx: AsyncManagedTransaction, text_id: str) -> None:
     await tx.run(DELETE_QUERY, text_id=text_id)
 
 
-async def update(db: SessionSource, text_id: str, patch: TextPatch, application: str | None = None) -> TextOutput:
+async def update(db: Database, text_id: str, patch: TextPatch, application: str | None = None) -> TextOutput:
 
     async def update_transaction(tx: AsyncManagedTransaction) -> TextOutput:
         record = await _get_for_update(tx, text_id, f"Text with ID '{text_id}' not found")

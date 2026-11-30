@@ -75,7 +75,7 @@ async def test_part_or_commentary_cannot_be_marked_non_original(test_database, r
         title={"en": "Related text"}, language="en", category_id="category", **{relation: target},
     ))
     match = "MATCH (:Text {id:$id})-[r:TEXT_OF]->(:Work) "
-    with pytest.raises(ClientError, match="enforce_text_has_text_of_when_"):
+    with pytest.raises(ClientError, match="enforce_text_text_of_when_"):
         await db.query(match + "SET r.original = false", write=True, id=text_id)
     record, = await db.query(match + "RETURN r.original AS original", id=text_id)
     assert record["original"] is True

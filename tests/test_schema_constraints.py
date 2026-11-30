@@ -19,7 +19,7 @@ from tests.schema_contract import EXPECTED_CONSTRAINTS, EXPECTED_INDEXES
 from tests.test_content_lifecycle import fixture as create_test_edition
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
-TITLE_CONFLICT = "enforce_text_title_unique: Another text already uses this title in the same language."
+TITLE_CONFLICT = "enforce_text_title_unique: A text with this title already exists in the same language."
 
 
 @pytest.mark.parametrize("extra_link,convertible", [
@@ -204,7 +204,7 @@ async def test_idless_nodes_cannot_skip_required_relationships(test_database, la
 
 
 async def test_title_uniqueness_survives_concurrent_creates_and_updates(test_database, monkeypatch):
-    contend_before(monkeypatch, text_database, "validate_text_creation")
+    contend_before(monkeypatch, text_database.contribution, "validate_contribution_references")
     db = test_database
     title = TextInput(title={"en": "Contended title"}, language="en", category_id="category")
     results = await asyncio.gather(text_database.create(db, title), text_database.create(db, title), return_exceptions=True)

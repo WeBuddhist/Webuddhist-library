@@ -96,21 +96,6 @@ def _rel_rule(name: str, message: str, rel: str, invalid: str) -> Trigger:
     )
 
 
-# Deployed names that differ from the enforce_<source>_<relationship> convention.
-_RELATIONSHIP_TRIGGER_NAMES = {
-    ("Text", "TEXT_OF"): "enforce_text_has_text_of",
-    ("BibliographicMetadata", "BIBLIOGRAPHY_OF"): "enforce_bibmeta_bibliography_of",
-    ("BibliographicMetadata", "HAS_TYPE"): "enforce_bibmeta_has_type",
-    ("TableOfContents", "TOC_OF"): "enforce_toc_edition",
-    ("TableOfContentsSection", "SECTION_OF"): "enforce_toc_section",
-    ("TableOfContentsSection", "HAS_TITLE"): "enforce_toc_section_title",
-}
-_ENDPOINT_TRIGGER_NAMES = {
-    "HAS_SEGMENTATION": "enforce_edition_has_segmentation_target",
-    "SUBSECTION_OF": "enforce_subsection_target",
-}
-
-
 _MAX_DEGREE = {"0": 0, "0..1": 1, "1": 1}
 
 
@@ -169,7 +154,7 @@ def _relationship_triggers(
         pairs[rel_type].append(f"(source:{source} AND target:{target})")
         if not definition.allow_self:
             no_self_sources[rel_type].append(source)
-        name = _RELATIONSHIP_TRIGGER_NAMES.get((source, rel_type), f"enforce_{source.lower()}_{rel_type.lower()}")
+        name = f"enforce_{to_snake(source)}_{rel_type.lower()}"
         for index, rule in enumerate((None, *definition.conditions)):
             yield from _relationship_degrees(name, definition, compiler, rule, index)
         for prop, field in definition.properties.items():
@@ -178,7 +163,7 @@ def _relationship_triggers(
                 message = field.get("description") or f"{source}.{rel_type}.{prop} violates its property definition"
                 yield _rel_rule(f"{name}_{prop}_property", message, rel_type, f"source:{source} AND ({invalid})")
     for rel_type, allowed_pairs in pairs.items():
-        name = _ENDPOINT_TRIGGER_NAMES.get(rel_type, f"enforce_{rel_type.lower()}_target")
+        name = f"enforce_{rel_type.lower()}_target"
         message = "These record types cannot be linked by this relationship in this direction."
         yield _rel_rule(name, message, rel_type, "NOT (" + " OR ".join(allowed_pairs) + ")")
         if sources := no_self_sources.get(rel_type):
@@ -294,7 +279,7 @@ TRIGGERS = [
         """,
         Check(
             "enforce_text_title_unique",
-            "Another text already uses this title in the same language.",
+            "A text with this title already exists in the same language.",
             "text_count > 1",
         ),
         id_expression="text + ':' + lang",

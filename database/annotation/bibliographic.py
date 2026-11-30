@@ -1,8 +1,9 @@
 from typing import TYPE_CHECKING, LiteralString
 
 from database.content_state import touch_annotation
+from database.database import Database
 from database.excerpt import read_annotations
-from database.repository import SessionSource, query_one, writing
+from database.repository import fetch_one, reading, writing
 from models.annotation import BibliographicMetadataInput, BibliographicMetadataOutput
 
 from .single_span import (
@@ -61,9 +62,10 @@ async def delete(tx: AsyncManagedTransaction, bibliographic_id: str) -> None:
     await tx.run(DELETE_QUERY, bibliographic_id=bibliographic_id)
 
 
-async def get(db: SessionSource, bibliographic_id: str) -> BibliographicMetadataOutput:
-    return await query_one(
-        db,
+@reading
+async def get(tx: AsyncManagedTransaction, bibliographic_id: str) -> BibliographicMetadataOutput:
+    return await fetch_one(
+        tx,
         GET_BY_ID_QUERY,
         BibliographicMetadataOutput,
         f"Bibliographic metadata with ID '{bibliographic_id}' not found",
@@ -71,5 +73,5 @@ async def get(db: SessionSource, bibliographic_id: str) -> BibliographicMetadata
     )
 
 
-async def get_all(db: SessionSource, edition_id: str) -> list[BibliographicMetadataOutput]:
+async def get_all(db: Database, edition_id: str) -> list[BibliographicMetadataOutput]:
     return await db.read(read_annotations, edition_id, GET_BY_EDITION_ID_QUERY, BibliographicMetadataOutput)

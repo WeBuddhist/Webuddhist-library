@@ -4,12 +4,12 @@ from errors import DataValidationError, InvalidRequestError
 from models.base import base_language_code
 from models.responses import LanguageResponse
 
+from .database import Database
 from .repository import (
-    SessionSource,
     create_id,
+    fetch_all,
     fetch_record,
     on_constraint_violation,
-    query_all,
     raise_if_blockers,
     reading,
     writing,
@@ -85,11 +85,12 @@ async def validate_language_codes_exist(tx: AsyncManagedTransaction, language_co
         )
 
 
-async def get_all(db: SessionSource) -> list[LanguageResponse]:
-    return await query_all(db, GET_ALL_QUERY, LanguageResponse)
+@reading
+async def get_all(tx: AsyncManagedTransaction) -> list[LanguageResponse]:
+    return await fetch_all(tx, GET_ALL_QUERY, LanguageResponse)
 
 
-async def create(db: SessionSource, code: str, name: str) -> str:
+async def create(db: Database, code: str, name: str) -> str:
     with on_constraint_violation(DataValidationError, f"Language with code '{code}' already exists"):
         return await db.write(create_id, CREATE_QUERY, "code", code=code, name=name)
 

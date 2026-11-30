@@ -1,11 +1,10 @@
+from collections.abc import Awaitable, Callable
 from logging import getLogger
-from typing import TYPE_CHECKING, Any, LiteralString, Self
+from typing import TYPE_CHECKING, Any, Concatenate, LiteralString, Self
 
-from neo4j import AsyncGraphDatabase, AsyncSession, Record, RoutingControl
+from neo4j import AsyncGraphDatabase, AsyncManagedTransaction, AsyncSession, Record, RoutingControl
 from opentelemetry import trace
 from opentelemetry.trace import Span, SpanKind
-
-from .repository import TransactionWork
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
@@ -14,6 +13,8 @@ if TYPE_CHECKING:
 
 logger = getLogger(__name__)
 tracer = trace.get_tracer("openpecha-api")
+
+type TransactionWork[R, **P] = Callable[Concatenate[AsyncManagedTransaction, P], Awaitable[R]]
 
 
 class Database:

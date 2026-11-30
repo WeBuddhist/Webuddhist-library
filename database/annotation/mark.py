@@ -1,8 +1,9 @@
 from typing import TYPE_CHECKING, LiteralString
 
 from database.content_state import touch_annotation
+from database.database import Database
 from database.excerpt import read_annotations
-from database.repository import SessionSource, query_one, writing
+from database.repository import fetch_one, reading, writing
 from models.annotation import MarkInput, MarkOutput
 from models.enums import MarkType
 
@@ -61,15 +62,16 @@ async def delete(tx: AsyncManagedTransaction, mark_id: str) -> None:
     await tx.run(DELETE_QUERY, mark_id=mark_id)
 
 
-async def get(db: SessionSource, mark_id: str) -> MarkOutput:
-    return await query_one(db, GET_BY_ID_QUERY, MarkOutput, f"Mark with ID '{mark_id}' not found", mark_id=mark_id)
+@reading
+async def get(tx: AsyncManagedTransaction, mark_id: str) -> MarkOutput:
+    return await fetch_one(tx, GET_BY_ID_QUERY, MarkOutput, f"Mark with ID '{mark_id}' not found", mark_id=mark_id)
 
 
-async def get_all(db: SessionSource, edition_id: str, mark_type: MarkType = MarkType.YIGCHUNG) -> list[MarkOutput]:
+async def get_all(db: Database, edition_id: str, mark_type: MarkType = MarkType.YIGCHUNG) -> list[MarkOutput]:
     return await db.read(read_annotations, edition_id, GET_BY_EDITION_ID_QUERY, MarkOutput, mark_type=mark_type.value)
 
 
-async def add_yigchung(db: SessionSource, edition_id: str, mark: MarkInput) -> str:
+async def add_yigchung(db: Database, edition_id: str, mark: MarkInput) -> str:
     return await add(db, edition_id, mark, MarkType.YIGCHUNG)
 
 

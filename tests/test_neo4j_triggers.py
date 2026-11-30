@@ -9,8 +9,6 @@ from ruamel.yaml.constructor import ConstructorError, DuplicateKeyError
 from database.neo4j_triggers import (
     SYSTEM_DATABASE_NAME,
     TRIGGERS,
-    _ENDPOINT_TRIGGER_NAMES,
-    _RELATIONSHIP_TRIGGER_NAMES,
     _property_triggers,
     _relationship_triggers,
     install_triggers,
@@ -355,7 +353,7 @@ async def test_installed_original_when_rechecks_property_edits(client, test_data
     })
     assert translation.status_code == 201
     async with test_database.get_session() as session:
-        with pytest.raises(ClientError, match="enforce_text_has_text_of_per_work_when_1_max_one"):
+        with pytest.raises(ClientError, match="enforce_text_text_of_per_work_when_1_max_one"):
             await (await session.run("MATCH ()-[r:TEXT_OF {original:false}]->() SET r.original = true")).consume()
         # Swapping which text is original in a single commit keeps the work valid.
         await (await session.run("MATCH ()-[r:TEXT_OF]->() SET r.original = NOT r.original")).consume()
@@ -547,9 +545,9 @@ for trigger_name, label, rel in [
     ("enforce_note_note_of_when_1_max_zero", "Note", "NOTE_OF"),
     ("enforce_mark_mark_of_when_1_max_zero", "Mark", "MARK_OF"),
     ("enforce_attribute_attribute_of_when_1_max_zero", "Attribute", "ATTRIBUTE_OF"),
-    ("enforce_bibmeta_bibliography_of_when_1_max_zero", "BibliographicMetadata", "BIBLIOGRAPHY_OF"),
+    ("enforce_bibliographic_metadata_bibliography_of_when_1_max_zero", "BibliographicMetadata", "BIBLIOGRAPHY_OF"),
     ("enforce_pagination_pagination_of_when_2_max_zero", "Pagination", "PAGINATION_OF"),
-    ("enforce_toc_edition_when_1_max_zero", "TableOfContents", "TOC_OF"),
+    ("enforce_table_of_contents_toc_of_when_1_max_zero", "TableOfContents", "TOC_OF"),
 ]:
     EXCERPT_EDITION_CASES[trigger_name] = _excerpt_edition_case(
         f"CREATE (:{label} {{id: randomUUID()}})-[:{rel}]->(edition)"
@@ -580,13 +578,13 @@ def _catalog_integrity_cases() -> dict[str, str]:
             f"CREATE (owner:Text)-[:{edge}]->(:Text), (owner)-[:{other}]->(:Text)", nodes="[owner]"
         )
     for index, edge in [(2, "PART_OF"), (3, "COMMENTARY_OF")]:
-        cases[f"enforce_text_has_text_of_when_{index}"] = _creation(
+        cases[f"enforce_text_text_of_when_{index}"] = _creation(
             f"CREATE (t:Text)-[:TEXT_OF {{original: false}}]->(:Work), (t)-[r:{edge}]->(:Text)", edges="[r]",
         )
     for definition in RELATIONSHIPS:
         if "Nomen" in definition.per_target and definition.type != "ALTERNATIVE_OF":
             label, rel = definition.source, definition.type
-            base = _RELATIONSHIP_TRIGGER_NAMES.get((label, rel), f"enforce_{label.lower()}_{rel.lower()}")
+            base = f"enforce_{to_snake(label)}_{rel.lower()}"
             cases[f"{base}_when_1_max_zero"] = _creation(
                 f"CREATE (owner:{label})-[:{rel}]->(:Nomen)-[:ALTERNATIVE_OF]->(:Nomen)", nodes="[owner]"
             )
@@ -620,7 +618,7 @@ def _build_trigger_cases() -> dict[str, str]:
         "enforce_nomen_alternative_of_when_1_max_zero": _creation("""
             CREATE (:Nomen)-[a:ALTERNATIVE_OF]->(:Nomen)-[b:ALTERNATIVE_OF]->(:Nomen)
         """, edges="[a,b]"),
-        "enforce_text_has_text_of_per_work_when_1_max_one": _creation("""
+        "enforce_text_text_of_per_work_when_1_max_one": _creation("""
             CREATE (:Text)-[a:TEXT_OF {original:true}]->(:Work)<-[b:TEXT_OF {original:true}]-(:Text)
         """, edges="[a,b]"),
         "enforce_text_title_unique": _creation("""
@@ -640,7 +638,7 @@ def _build_trigger_cases() -> dict[str, str]:
                 cases[name] = _created_node_case(label, sample)
     for definition in RELATIONSHIPS:
         label, rel = definition.source, definition.type
-        base = _RELATIONSHIP_TRIGGER_NAMES.get((label, rel), f"enforce_{label.lower()}_{rel.lower()}")
+        base = f"enforce_{to_snake(label)}_{rel.lower()}"
         target = next(iter(definition.per_target))
         if definition.per_source in {"1", "1..*"}:
             cases.setdefault(base, _created_node_case(label))
@@ -654,7 +652,7 @@ def _build_trigger_cases() -> dict[str, str]:
                 cases[f"{reverse}_max_one"] = _required_max_one_case(owner, rel, label, reverse=True)
         if not definition.allow_self:
             cases[f"enforce_no_self_{rel.lower()}"] = _creation(f"CREATE (n:{label})-[r:{rel}]->(n)", edges="[r]")
-        cases[_ENDPOINT_TRIGGER_NAMES.get(rel, f"enforce_{rel.lower()}_target")] = _edge_case(label, rel, "WrongTarget")
+        cases[f"enforce_{rel.lower()}_target"] = _edge_case(label, rel, "WrongTarget")
         for prop, spec in definition.properties.items():
             if spec["type"] != "any":
                 cases[f"{base}_{prop}_property"] = _edge_case(label, rel, target, f"{prop}: ['wrong type']")

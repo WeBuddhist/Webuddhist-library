@@ -2,7 +2,8 @@ from typing import TYPE_CHECKING, LiteralString
 
 from database.content_state import read_value, touch_edition
 from database.cypher import application_tag_ids, segment_lines
-from database.repository import SessionSource, fetch_all, require_node, writing
+from database.database import Database
+from database.repository import fetch_all, require_node, writing
 from errors import DataNotFoundError, InvalidRequestError
 from models.alignment import EditionAlignmentInput, EditionAlignmentOutput, EditionAlignmentPairOutput
 
@@ -138,7 +139,7 @@ async def _validate_segment_references(
 
 
 async def get(
-    db: SessionSource,
+    db: Database,
     source_edition_id: str,
     target_edition_id: str,
     *,
@@ -165,7 +166,7 @@ async def get(
     return await db.read(read_value, source_edition_id, read)
 
 
-async def get_all_for_edition(db: SessionSource, edition_id: str) -> list[EditionAlignmentOutput]:
+async def get_all_for_edition(db: Database, edition_id: str) -> list[EditionAlignmentOutput]:
     return await db.read(
         read_value,
         edition_id,

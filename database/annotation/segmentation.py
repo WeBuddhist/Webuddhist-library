@@ -4,8 +4,9 @@ from neo4j.exceptions import ResultNotSingleError
 
 from database.content_state import advance_revision, lock_connected_editions, touch_edition
 from database.cypher import segment_lines
+from database.database import Database
 from database.excerpt import read_edition
-from database.repository import SessionSource, create_id, fetch_all, fetch_one, writing
+from database.repository import create_id, fetch_all, fetch_one, writing
 from errors import DataConflictError
 from identifier import generate_id
 from models.annotation import SegmentationInput, SegmentationOutput, SegmentOutput
@@ -126,7 +127,7 @@ async def delete_by_edition(tx: AsyncManagedTransaction, edition_id: str) -> Non
     await tx.run(DELETE_BY_EDITION_ID_QUERY, edition_id=edition_id)
 
 
-async def get_by_edition(db: SessionSource, edition_id: str) -> SegmentationOutput:
+async def get_by_edition(db: Database, edition_id: str) -> SegmentationOutput:
     """An excerpt edition's segmentation is its source's, identified by the excerpt edition."""
 
     async def read(tx: AsyncManagedTransaction, source_id: str, excerpt: ExcerptMap | None) -> SegmentationOutput:
@@ -138,9 +139,7 @@ async def get_by_edition(db: SessionSource, edition_id: str) -> SegmentationOutp
     return await db.read(read_edition, edition_id, read)
 
 
-async def get_segments_by_edition(
-    db: SessionSource, edition_id: str, *, offset: int, limit: int
-) -> list[SegmentOutput]:
+async def get_segments_by_edition(db: Database, edition_id: str, *, offset: int, limit: int) -> list[SegmentOutput]:
     """An excerpt edition gets the source segments overlapping each of its spans, trimmed to it."""
 
     async def read(tx: AsyncManagedTransaction, source_id: str, excerpt: ExcerptMap | None) -> list[SegmentOutput]:

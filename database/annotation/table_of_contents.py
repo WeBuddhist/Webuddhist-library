@@ -3,8 +3,9 @@ from typing import TYPE_CHECKING, Any, LiteralString
 
 from database import nomen
 from database.content_state import read_value, touch_annotation, touch_edition
+from database.database import Database
 from database.excerpt import read_edition
-from database.repository import SessionSource, fetch_record, reading, writing
+from database.repository import fetch_record, reading, writing
 from errors import DataNotFoundError
 from identifier import generate_id
 from models.annotation import (
@@ -188,7 +189,7 @@ async def get(tx: AsyncManagedTransaction, toc_id: str) -> TableOfContentsOutput
     return await read_value(tx, record["header"]["edition_id"], read)
 
 
-async def get_all(db: SessionSource, edition_id: str) -> list[TableOfContentsOutput]:
+async def get_all(db: Database, edition_id: str) -> list[TableOfContentsOutput]:
 
     async def read(
         tx: AsyncManagedTransaction, source_id: str, excerpt: ExcerptMap | None
