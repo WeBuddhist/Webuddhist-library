@@ -1,8 +1,10 @@
-"""Seeding an application's tags from another application's (database.tag.copy_to_application, scripts/copy_tags.py)."""
+"""Integration tests for scripts.copy_tags."""
+
+import sys
 
 import pytest
 
-from database import application, tag
+from database import application
 from errors import DataConflictError, DataNotFoundError, DataValidationError
 from scripts import copy_tags
 from tests.test_tags import _create_tag, _create_text, _items, _seed_person
@@ -63,7 +65,7 @@ class TestCopyTags:
         )
         await _create_tag(client, {"title": {"en": "Prayers"}})
 
-        result = await tag.copy_to_application(test_database, SOURCE, TARGET)
+        result, _ = await copy_tags.copy(test_database, SOURCE, TARGET)
 
         assert result.tags == 2
         copies = await _tags(client, TARGET_HEADER)
@@ -76,7 +78,7 @@ class TestCopyTags:
 
     async def test_copies_get_their_own_names(self, test_database, target_app, client):
         await _create_tag(client, {"title": {"en": "Chants"}, "description": {"en": "Texts to chant"}})
-        await tag.copy_to_application(test_database, SOURCE, TARGET)
+        await copy_tags.copy(test_database, SOURCE, TARGET)
 
         [record] = await test_database.query(
             """
@@ -95,11 +97,12 @@ class TestCopyTags:
         response = await client.post(f"/v2/segments/{segment_id}/tags/{chants}", headers=SOURCE_HEADER)
         assert response.status_code == 204, response.text
 
-        result = await tag.copy_to_application(test_database, SOURCE, TARGET)
+        preview = await copy_tags.preview(test_database, SOURCE, TARGET)
+        result, _ = await copy_tags.copy(test_database, SOURCE, TARGET)
 
         copy = (await _tags(client, TARGET_HEADER))["Chants"]["id"]
-        assert result.work_links == 1
-        assert result.segment_links == 1
+        assert result.work_links == preview["work_links"] == 1
+        assert result.segment_links == preview["segment_links"] == 1
         assert len(result.work_ids) == 1
         assert await _text_tag_ids(client, tagged, TARGET_HEADER) == [copy]
         assert await _text_tag_ids(client, tagged, SOURCE_HEADER) == [chants]
@@ -113,7 +116,7 @@ class TestCopyTags:
         chants = await _create_tag(client, {"title": {"en": "Chants"}})
         first = await _create_text(client, tag_ids=[chants])
         second = await _create_text(client, tag_ids=[chants])
-        await tag.copy_to_application(test_database, SOURCE, TARGET)
+        await copy_tags.copy(test_database, SOURCE, TARGET)
         copy = (await _tags(client, TARGET_HEADER))["Chants"]["id"]
 
         response = await client.delete(f"/v2/texts/{first}/tags/{copy}", headers=TARGET_HEADER)
@@ -135,25 +138,41 @@ class TestCopyTags:
         assert await chant_ids(chants, SOURCE_HEADER) == {first, second}
 
     async def test_source_without_tags_copies_nothing(self, test_database, target_app):
-        result = await tag.copy_to_application(test_database, SOURCE, TARGET)
+        result, _ = await copy_tags.copy(test_database, SOURCE, TARGET)
 
-        assert result == tag.TagCopy(tags=0, work_links=0, segment_links=0, work_ids=[])
+        assert result == copy_tags.TagCopy(tags=0, work_links=0, segment_links=0, work_ids=[])
 
     async def test_refuses_a_target_that_already_has_tags(self, client, test_database, target_app):
         await _create_tag(client, {"title": {"en": "Chants"}})
-        await tag.copy_to_application(test_database, SOURCE, TARGET)
+        await copy_tags.copy(test_database, SOURCE, TARGET)
 
         with pytest.raises(DataConflictError, match="already has 1 tag"):
-            await tag.copy_to_application(test_database, SOURCE, TARGET)
+            await copy_tags.copy(test_database, SOURCE, TARGET)
         assert set(await _tags(client, TARGET_HEADER)) == {"Chants"}
 
     async def test_refuses_unknown_or_identical_applications(self, test_database, target_app):
         with pytest.raises(DataNotFoundError, match="'missing' not found"):
-            await tag.copy_to_application(test_database, "missing", TARGET)
+            await copy_tags.copy(test_database, "missing", TARGET)
         with pytest.raises(DataNotFoundError, match="'missing' not found"):
-            await tag.copy_to_application(test_database, SOURCE, "missing")
+            await copy_tags.copy(test_database, SOURCE, "missing")
         with pytest.raises(DataValidationError, match="must differ"):
-            await tag.copy_to_application(test_database, SOURCE, SOURCE)
+            await copy_tags.copy(test_database, SOURCE, SOURCE)
+
+    async def test_conflicting_source_titles_roll_back_the_whole_copy(self, client, test_database, target_app):
+        await _create_tag(client, {"title": {"en": "Chants"}})
+        prayers = await _create_tag(client, {"title": {"en": "Prayers"}})
+        # Simulate existing data that predates title validation.
+        await test_database.query(
+            """
+            MATCH (:Tag {id: $id})-[:HAS_TITLE]->(:Nomen)-[:HAS_LOCALIZATION]->(title:LocalizedText)
+            SET title.text = 'Chants'
+            """,
+            write=True, id=prayers,
+        )
+
+        with pytest.raises(DataValidationError, match="already exists"):
+            await copy_tags.copy(test_database, SOURCE, TARGET)
+        assert await _tags(client, TARGET_HEADER) == {}
 
 
 class _RecordingCatalog:
@@ -186,13 +205,15 @@ class TestCopyTagsScript:
 
     async def test_copy_refreshes_search_for_tagged_texts(self, client, test_database, target_app):
         chants = await _create_tag(client, {"title": {"en": "Chants"}})
-        tagged = await _create_text(client, tag_ids=[chants])
+        prayers = await _create_tag(client, {"title": {"en": "Prayers"}})
+        tagged = await _create_text(client, tag_ids=[chants, prayers])
         await _create_text(client)
         catalog = _RecordingCatalog()
 
         result, failed = await copy_tags.copy(test_database, SOURCE, TARGET, catalog)
 
-        assert result.tags == 1
+        assert result.tags == result.work_links == 2
+        assert len(result.work_ids) == 1
         assert failed == []
         assert catalog.indexed == [("text", tagged)]
 
