@@ -27,6 +27,7 @@ TITLE_CONFLICT = "enforce_text_title_unique: Another text already uses this titl
     ("CREATE (r)-[:RENDITION_OF]->(:Audio)", False),
     ("CREATE (r)-[:FOLLOWS]->(:Edition)", False),
     ("CREATE (r)-[:FOLLOWS]->(edition)", True),
+    ("CREATE (r)-[:HAS_TITLE]->(:Nomen)<-[:HAS_TITLE]-(:Audio)", False),
     ("MATCH (lang:Language {code:'en'}) CREATE (r)-[:HAS_LANGUAGE]->(lang), (r)-[:HAS_LANGUAGE]->(lang)", False),
 ])
 async def test_conversion_checks_existing_recording_links(test_database, extra_link, convertible):

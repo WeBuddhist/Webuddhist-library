@@ -97,8 +97,11 @@ async def require(tx: AsyncManagedTransaction, pattern: LiteralString, error: Op
         raise error
 
 
-async def require_node(tx: AsyncManagedTransaction, label: LiteralString, node_id: str, error: OpenPechaError) -> None:
-    await require(tx, f"(:{label} {{id: $id}})", error, id=node_id)
+async def require_node(
+    tx: AsyncManagedTransaction, label: LiteralString, node_id: str, error: OpenPechaError | None = None
+) -> None:
+    not_found = error or DataNotFoundError(f"{label} with ID '{node_id}' not found")
+    await require(tx, f"(:{label} {{id: $id}})", not_found, id=node_id)
 
 
 async def set_properties(

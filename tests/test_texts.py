@@ -2233,13 +2233,8 @@ class TestGetEditionsV2:
         assert len(data) == 0
 
     async def test_get_editions_invalid_text_id(self, client, test_database):
-        """Test getting editions for a non-existent text returns empty list"""
         response = await client.get("/v2/texts/non-existent-id/editions")
-
-        assert response.status_code == 200
-        data = response.json()
-        assert isinstance(data, list)
-        assert len(data) == 0
+        assert response.status_code == 404
 
     async def test_get_editions_invalid_edition_type(self, client, test_database, test_person_data):
         """Test filtering with invalid edition type returns 422"""

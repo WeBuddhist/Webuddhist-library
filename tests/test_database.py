@@ -136,10 +136,8 @@ class TestDatabase:
 
     async def test_edition_not_found(self, test_database):
         """Test retrieving editions for non-existent text"""
-        # Test that getting editions for non-existent text returns empty list
-        editions = await edition_database.get_all(test_database, "nonexistent-text-id")
-        assert isinstance(editions, list)
-        assert len(editions) == 0
+        with pytest.raises(DataNotFoundError, match="nonexistent-text-id"):
+            await edition_database.get_all(test_database, "nonexistent-text-id")
 
 
 

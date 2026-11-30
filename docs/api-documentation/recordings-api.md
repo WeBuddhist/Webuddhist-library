@@ -1,10 +1,10 @@
 # Recordings API Documentation
 
-A recording is one audio file of an [audio](audios-api.md), for example the version "without music" of a chant. The audio holds what describes the performance: the recited text, title, language, license, date, and the performers. A recording holds the file and what is specific to that file: its format, size, duration, an optional version name, and its cues.
+An `Audio` represents one take of a text. A `Recording` represents one file for that take, such as the version of a chant without music. The audio record identifies the text and performers. The recording holds the file’s format, size, duration, version title, and playback cues. [Audios API](audios-api.md)
 
 ## Concepts
 
-- **Audio and recording**: An audio is an Expression of a text's Work, like a translation. A recording is its Manifestation, like an edition is of a text. Create the audio first with `POST /v2/texts/{text_id}/audios`, then upload recordings under it.
+- **Audio and recording**: An Audio is an Expression of a text's Work, like a translation. A recording is its Manifestation, like an edition is of a text. Create the audio first with `POST /v2/texts/{text_id}/audios`, then upload recordings under it.
 - **Upload**: Audio is submitted as `multipart/form-data` in the same request that creates the metadata, so a recording never exists without its file.
 - **Format**: Derived from the upload's content type, not from the filename. Supported formats are `mp3`, `wav`, `m4a`, `ogg`, and `flac`.
 - **Follows**: Every recording follows one edition of the text its audio recites. Its cues use character positions in that edition.
@@ -29,22 +29,10 @@ Sent as `multipart/form-data` with two parts:
 
 | Part | Type | Required | Description |
 |------|------|----------|-------------|
-| `metadata` | string | Yes | JSON-encoded recording metadata |
+| `metadata` | string | Yes | JSON-encoded recording metadata, e.g. `{"edition_id":"ED123"}` |
 | `file` | file | Yes | The audio file, with an audio content type |
 
-The `metadata` part:
-
-```json
-{
-  "title": {
-    "en": "Without music"
-  },
-  "duration_ms": 754000,
-  "edition_id": "ED123"
-}
-```
-
-`edition_id` is required at upload. The optional `title` names the version. To choose a different edition later, delete the recording and upload a new one with the correct `edition_id`.
+Only `edition_id` is required in `metadata`. You can also supply a localized `title`, such as `{"en":"Without music"}`, and a `duration_ms`. To change the edition later, delete the recording and upload it again with the correct `edition_id`.
 
 ```bash
 curl -X POST "https://dev.library.webuddhist.com/api/v2/audios/AUD123/recordings" \
@@ -63,8 +51,8 @@ Response:
 
 Validation rules:
 
-- The `audio` part must have a supported audio content type and a non-empty body.
-- `edition_id` must identify an edition of the exact text the audio recites. For a performance of a translation, supply an edition of that translation.
+- The `file` part must have a supported audio content type and a non-empty body.
+- `edition_id` must identify an edition of the exact text the audio recites. For a narrated, chanted, or sung translation, supply an edition of that translation.
 - `format` and `size_bytes` are derived from the upload and cannot be set by the caller.
 - `duration_ms` is not derived from the file; supply it if you want it recorded.
 
@@ -82,7 +70,7 @@ GET /v2/audios/{audio_id}/recordings
 GET /v2/editions/{edition_id}/recordings
 ```
 
-The first returns every recording of an audio. The second returns the recordings that follow an edition, which is what a reader needs for follow-along playback. Both are ordered by ID and return `[]` when there are none. `404` means the audio or edition does not exist.
+The first returns every recording for the audio ID. The second returns the recordings that follow an edition, which is what a reader needs for follow-along playback. Both are ordered by ID and return `[]` when there are none. `404` means the audio or edition does not exist.
 
 ```json
 [
@@ -127,25 +115,25 @@ curl -L "https://dev.library.webuddhist.com/api/v2/recordings/REC123/audio" \
   -o reading.mp3
 ```
 
-A browser player can't use this endpoint directly: an `<audio src>` tag (and Swagger's audio player) can't send `X-API-Key`, so the API answers `401`. Use [Get Recording Audio URL](#get-recording-audio-url) instead.
+A browser player can't use this endpoint directly: an `<audio src>` tag (and Swagger's audio player) can't send `X-API-Key`, so the API answers `401`. Use [Get Recording Content URL](#get-recording-content-url) instead.
 
-## Get Recording Audio URL
+## Get Recording Content URL
 
 ```http
-GET /v2/recordings/{recording_id}/audio-url
+GET /v2/recordings/{recording_id}/content/url
 ```
 
-Returns a presigned storage URL for the recording's audio and how many seconds it stays valid. The URL needs no API key, so pass it straight to a player. Range requests and seeking work as with the redirect. Fetch a fresh URL when it expires, for example when playback starts again after a long pause.
+Returns a presigned storage URL for the recording's audio and its UTC expiration time. The URL needs no API key, so pass it straight to a player. Range requests and seeking work as with the redirect. Fetch a fresh URL when it expires, for example when playback starts again after a long pause.
 
 ```json
 {
   "url": "https://….s3.ap-southeast-1.amazonaws.com/recordings/REC123.mp3?X-Amz-Signature=…",
-  "expires_in": 3600
+  "expires_at": "2026-11-28T12:00:00Z"
 }
 ```
 
 ```js
-const res = await fetch(`${API}/v2/recordings/${id}/audio-url`, { headers: { "X-API-Key": key } });
+const res = await fetch(`${API}/v2/recordings/${id}/content/url`, { headers: { "X-API-Key": key } });
 const { url } = await res.json();
 audioElement.src = url;
 ```
@@ -158,7 +146,7 @@ audioElement.src = url;
 PATCH /v2/recordings/{recording_id}
 ```
 
-Partially updates the recording and returns it. Accepts `title` (the version name) and `duration_ms`. Performance metadata such as language, license, and performers belongs to the audio; change it with `PATCH /v2/audios/{audio_id}`.
+Partially updates the recording and returns it. Accepts `title` (the version name) and `duration_ms`. Audio metadata such as language, license, and performers belongs to the audio; change it with `PATCH /v2/audios/{audio_id}`.
 
 ```json
 {
@@ -254,7 +242,7 @@ Cue spans follow `PATCH /v2/editions/{edition_id}/content` on the followed editi
 
 1. Find the recordings with `GET /v2/editions/{edition_id}/recordings`. Fetch the text with `GET /v2/editions/{edition_id}/content`, which also assembles excerpt editions in playback order.
 2. Fetch the cues with `GET /v2/recordings/{recording_id}/cues`.
-3. Get a playable link with `GET /v2/recordings/{recording_id}/audio-url` and set it as the player's source.
+3. Get a playable link with `GET /v2/recordings/{recording_id}/content/url` and set it as the player's source.
 4. On each time update, binary-search the cues by `start_ms` and highlight `content[span.start:span.end]` for the cue containing the current time. This works because cues are sorted and do not overlap.
 
 ## Developer Notes

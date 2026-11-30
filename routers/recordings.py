@@ -7,9 +7,9 @@ from fastapi.responses import RedirectResponse
 from content_service import sign_recording_audio_url
 from database import recording
 from dependencies import DatabaseDep, StorageDep
-from models.recording import RecordingAudioUrl, RecordingCue, RecordingCues, RecordingOutput, RecordingPatch
+from models.recording import RecordingCue, RecordingCues, RecordingOutput, RecordingPatch
+from models.responses import PresignedUrlResponse
 from routers.params import RecordingId
-from storage import PRESIGNED_URL_TTL_SECONDS
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v2/recordings", tags=["Recordings"])
@@ -33,21 +33,22 @@ async def get_recording(recording_id: RecordingId, db: DatabaseDep) -> Recording
     response_class=RedirectResponse,
 )
 async def get_recording_audio(recording_id: RecordingId, db: DatabaseDep, storage: StorageDep) -> RedirectResponse:
-    url = await sign_recording_audio_url(db, storage, recording_id)
-    return RedirectResponse(url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+    link = await sign_recording_audio_url(db, storage, recording_id)
+    return RedirectResponse(link.url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
 
 
 @router.get(
-    "/{recording_id}/audio-url",
+    "/{recording_id}/content/url",
     summary="Get a playable link to recording audio",
     description=(
         "Return a short-lived presigned URL for the recording's audio file. Players such as an HTML `<audio>` "
         "tag can't send `X-API-Key`, so fetch this link with the key and give the URL to the player."
     ),
 )
-async def get_recording_audio_url(recording_id: RecordingId, db: DatabaseDep, storage: StorageDep) -> RecordingAudioUrl:
-    url = await sign_recording_audio_url(db, storage, recording_id)
-    return RecordingAudioUrl(url=url, expires_in=PRESIGNED_URL_TTL_SECONDS)
+async def get_recording_content_url(
+    recording_id: RecordingId, db: DatabaseDep, storage: StorageDep
+) -> PresignedUrlResponse:
+    return await sign_recording_audio_url(db, storage, recording_id)
 
 
 @router.get(

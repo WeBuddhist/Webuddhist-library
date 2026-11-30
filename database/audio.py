@@ -2,7 +2,6 @@ from typing import TYPE_CHECKING, LiteralString
 
 from pydantic import MISSING
 
-from errors import DataNotFoundError
 from identifier import generate_id
 from models.audio import AudioInput, AudioOutput, AudioPatch
 
@@ -24,7 +23,6 @@ from .repository import (
 if TYPE_CHECKING:
     from neo4j import AsyncManagedTransaction
 
-AUDIO_LABEL: LiteralString = "Audio"
 _AUDIO_RETURN: LiteralString = f"""
 RETURN {{
     id: a.id, date: a.date,
@@ -74,7 +72,12 @@ FINISH
 @reading
 async def get(tx: AsyncManagedTransaction, audio_id: str) -> AudioOutput:
     return await fetch_one(
-        tx, GET_BY_ID_QUERY, AudioOutput, f"Audio with ID '{audio_id}' not found", field="audio", audio_id=audio_id
+        tx,
+        GET_BY_ID_QUERY,
+        AudioOutput,
+        f"Audio with ID '{audio_id}' not found",
+        field="audio",
+        audio_id=audio_id,
     )
 
 
@@ -82,7 +85,7 @@ async def get(tx: AsyncManagedTransaction, audio_id: str) -> AudioOutput:
 async def create(tx: AsyncManagedTransaction, text_id: str, audio: AudioInput, audio_id: str | None = None) -> str:
     audio_id = audio_id or generate_id()
     await lock_nodes(tx, "Text", [text_id])
-    await require_node(tx, "Text", text_id, DataNotFoundError(f"Text with ID '{text_id}' not found"))
+    await require_node(tx, "Text", text_id)
     await contribution.validate_contribution_references(tx, audio.contributions)
     title_nomen_id = await nomen.create_optional(tx, audio.title.root if audio.title else None)
     language_code = await language.validated_language_code(tx, audio.language)
@@ -98,30 +101,30 @@ async def create(tx: AsyncManagedTransaction, text_id: str, audio: AudioInput, a
         language=audio.language,
         language_code=language_code,
     )
-    await contribution.create_all(tx, AUDIO_LABEL, created_audio_id, audio.contributions)
+    await contribution.create_all(tx, "Audio", created_audio_id, audio.contributions)
     return created_audio_id
 
 
 @reading
 async def get_all(tx: AsyncManagedTransaction, text_id: str) -> list[AudioOutput]:
-    await require_node(tx, "Text", text_id, DataNotFoundError(f"Text with ID '{text_id}' not found"))
+    await require_node(tx, "Text", text_id)
     return await fetch_all(tx, GET_BY_TEXT_ID_QUERY, AudioOutput, field="audio", text_id=text_id)
 
 
 @writing
 async def update(tx: AsyncManagedTransaction, audio_id: str, patch: AudioPatch) -> AudioOutput:
     await lock_nodes(tx, "Audio", [audio_id])
-    await require_node(tx, "Audio", audio_id, DataNotFoundError(f"Audio with ID '{audio_id}' not found"))
-    await set_properties(tx, AUDIO_LABEL, audio_id, patch.model_dump(include={"date"}))
+    await require_node(tx, "Audio", audio_id)
+    await set_properties(tx, "Audio", audio_id, patch.model_dump(include={"date"}))
     if patch.license is not MISSING:
         await tx.run(UPDATE_LICENSE_QUERY, id=audio_id, license=patch.license.value)
     if patch.language is not MISSING:
         language_code = await language.validated_language_code(tx, patch.language)
         await tx.run(UPDATE_LANGUAGE_QUERY, id=audio_id, bcp47=patch.language, language_code=language_code)
     if patch.title is not MISSING:
-        await nomen.replace(tx, AUDIO_LABEL, audio_id, patch.title.root)
+        await nomen.replace(tx, "Audio", audio_id, patch.title.root)
     if patch.contributions is not MISSING:
-        await contribution.replace(tx, AUDIO_LABEL, audio_id, patch.contributions)
+        await contribution.replace(tx, "Audio", audio_id, patch.contributions)
     return await get(tx, audio_id)
 
 

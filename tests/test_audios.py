@@ -15,9 +15,20 @@ from database import text
 from database.migrations import migrate
 from errors import DataConflictError, DataNotFoundError
 from identifier import generate_id
+from main import app
 from models.audio import AudioInput
 from models.text import TextInput
 from tests.test_recordings import RecordingHelpers
+
+
+def test_openapi_performer_roles():
+    schemas = app.openapi()["components"]["schemas"]
+    for model in ("AudioInput", "AudioPatch"):
+        items = schemas[model]["properties"]["contributions"]["items"]
+        contributions = schemas[items["$ref"].split("/")[-1]]
+        for variant in contributions["oneOf"]:
+            role = schemas[variant["$ref"].split("/")[-1]]["properties"]["role"]
+            assert role["enum"] == ["narrator", "singer", "musician"]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -128,7 +139,7 @@ class TestAudiosEndpoints(RecordingHelpers):
         )
 
         assert response.status_code == 422
-        assert "narrator, singer, musician" in response.text
+        assert all(role in response.text for role in ("narrator", "singer", "musician"))
 
     async def test_create_audio_requires_a_contribution(self, client, test_database):
         text_id = await self._text(test_database)

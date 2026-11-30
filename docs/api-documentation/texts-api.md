@@ -25,7 +25,7 @@ Texts (also known as Expressions in FRBR terminology) represent the intellectual
 - **Edition (Manifestation)**: A specific physical or digital instantiation of a text
 - **Translation**: A text translated into another language
 - **Commentary**: A text that comments on or explains another text
-- **Audio**: A recited performance of a text, listed in the text's `audios`
+- **Audio**: One narrated, chanted, or sung take. The text’s `audios` field lists its audio IDs.
 - **Contribution**: Attribution of a person or AI to a text (author, translator, reviser, scholar)
 - **Tags**: Application-scoped labels attached to the work behind a text
 
@@ -269,7 +269,7 @@ GET /v2/texts/{text_id}
 }
 ```
 
-`audios` lists the IDs of the [audios](audios-api.md) that recite the text. `GET /v2/texts/{text_id}/audios` returns them in full.
+`audios` lists the IDs of this text’s audio records. `GET /v2/texts/{text_id}/audios` returns the records in full. [Audios API](audios-api.md)
 
 **Response: 200 OK (Translation Text)**
 
@@ -581,7 +581,7 @@ curl -X DELETE "https://dev.library.webuddhist.com/api/v2/texts/T12345678" \
 **Delete Behavior:**
 - Deletes the `Text`, title/alternative-title `Nomen` and `LocalizedText` subgraphs, and contribution nodes attached to the text.
 - Blocks if any edition belongs to the text.
-- Blocks if any audio recites the text. Audios of a text are created and listed with `POST` and `GET /v2/texts/{text_id}/audios`; see [audios-api.md](audios-api.md).
+- Blocks deletion while the text has audio records. Create or list them at `/v2/texts/{text_id}/audios`. [Audios API](audios-api.md)
 - Blocks if another text points to this text through `TRANSLATION_OF` or `COMMENTARY_OF`.
 - Deletes the underlying `Work` only when no other text still points to that work.
 - If the work is preserved because other texts still use it, existing `HAS_TAG` relationships on the work are preserved.

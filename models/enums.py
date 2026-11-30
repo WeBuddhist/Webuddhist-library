@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Literal, get_args
 
 
 class ContributorRole(StrEnum):
@@ -13,8 +14,8 @@ class ContributorRole(StrEnum):
     MUSICIAN = "musician"
 
 
-# Roles that credit the people or AI performing an Audio.
-AUDIO_ROLES = (ContributorRole.NARRATOR, ContributorRole.SINGER, ContributorRole.MUSICIAN)
+PerformerRole = Literal[ContributorRole.NARRATOR, ContributorRole.SINGER, ContributorRole.MUSICIAN]
+AUDIO_ROLES = get_args(PerformerRole)
 
 
 class AudioFormat(StrEnum):

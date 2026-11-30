@@ -12,7 +12,7 @@ from . import excerpt, nomen, span
 from . import text as text_database
 from .content_state import ContentState, advance_revision, lock_connected_editions, read_state
 from .locking import lock_nodes
-from .repository import SessionSource, create_id, fetch_all, query_all, query_one, reading, writing
+from .repository import SessionSource, create_id, fetch_all, query_all, query_one, reading, require_node, writing
 from .schema import SCHEMA
 
 if TYPE_CHECKING:
@@ -104,6 +104,7 @@ RETURN m.id AS edition_id
 async def get_all(
     tx: AsyncManagedTransaction, text_id: str, edition_type: EditionType | None = None
 ) -> list[EditionOutput]:
+    await require_node(tx, "Text", text_id)
     return await fetch_all(
         tx,
         GET_BY_TEXT_ID_QUERY,

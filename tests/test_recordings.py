@@ -6,7 +6,7 @@ Tests endpoints:
 - GET /v2/editions/{edition_id}/recordings
 - GET /v2/recordings/{recording_id}
 - GET /v2/recordings/{recording_id}/audio
-- GET /v2/recordings/{recording_id}/audio-url
+- GET /v2/recordings/{recording_id}/content/url
 - PATCH /v2/recordings/{recording_id}
 - DELETE /v2/recordings/{recording_id}
 - GET/PUT/DELETE /v2/recordings/{recording_id}/cues
@@ -14,6 +14,7 @@ Tests endpoints:
 import asyncio
 import json
 import logging
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from neo4j.exceptions import ClientError
@@ -93,7 +94,7 @@ class RecordingHelpers:
         return response.json()["id"]
 
     async def _setup_audio(self, client, test_database, content: str = "Sample text content") -> tuple[str, str]:
-        """Create a text with one edition and an audio reciting it, returning the edition and audio IDs."""
+        """Create a text with one edition and an audio record for it, returning the edition and audio IDs."""
         person_id = await self._create_person(test_database)
         text_id = await self._create_text(test_database, person_id)
         edition_id = await self._create_edition(client, text_id, content)
@@ -122,7 +123,7 @@ class RecordingHelpers:
 
 @pytest.mark.asyncio(loop_scope="session")
 class TestRecordingsEndpoints(RecordingHelpers):
-    """Integration tests for recordings under an audio."""
+    """Integration tests for recordings under an audio record."""
 
     async def test_create_recording_that_follows_an_edition(self, client, test_database, mock_storage):
         edition_id, audio_id = await self._setup_audio(client, test_database)
@@ -257,16 +258,19 @@ class TestRecordingsEndpoints(RecordingHelpers):
         edition_id, audio_id = await self._setup_audio(client, test_database)
         recording_id = await self._create_recording(client, audio_id, edition_id)
 
-        response = await client.get(f"/v2/recordings/{recording_id}/audio-url")
+        before = datetime.now(UTC)
+        response = await client.get(f"/v2/recordings/{recording_id}/content/url")
 
         assert response.status_code == 200
         body = response.json()
-        assert body == {"url": body["url"], "expires_in": 3600}
+        assert set(body) == {"url", "expires_at"}
+        expires = datetime.fromisoformat(body["expires_at"])
+        assert before + timedelta(hours=1) <= expires <= datetime.now(UTC) + timedelta(hours=1)
         assert f"recordings/{recording_id}.mp3" in body["url"]
         assert "expires_in=3600" in body["url"]
 
     async def test_get_audio_url_for_missing_recording(self, client):
-        response = await client.get(f"/v2/recordings/{generate_id()}/audio-url")
+        response = await client.get(f"/v2/recordings/{generate_id()}/content/url")
 
         assert response.status_code == 404
 

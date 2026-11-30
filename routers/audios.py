@@ -15,7 +15,7 @@ router = APIRouter(prefix="/v2/audios", tags=["Audios"])
 
 @router.get(
     "/{audio_id}",
-    summary="Get an audio",
+    summary="Get audio metadata",
     description="Retrieve one performance of a text, with its contributors and recordings.",
     response_model_exclude_none=True,
 )
@@ -25,8 +25,8 @@ async def get_audio(audio_id: AudioId, db: DatabaseDep) -> AudioOutput:
 
 @router.patch(
     "/{audio_id}",
-    summary="Update an audio",
-    description="Partially update an audio's metadata. The recited text cannot change.",
+    summary="Update audio metadata",
+    description="Partially update the audio record. The recited text cannot change.",
     response_model_exclude_none=True,
 )
 async def update_audio(audio_id: AudioId, data: AudioPatch, db: DatabaseDep) -> AudioOutput:
@@ -37,7 +37,7 @@ async def update_audio(audio_id: AudioId, data: AudioPatch, db: DatabaseDep) -> 
     "/{audio_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete audio",
-    description="Delete an audio that has no recordings.",
+    description="Delete an audio record that has no recordings.",
 )
 async def delete_audio(audio_id: AudioId, db: DatabaseDep) -> None:
     await audio.delete(db, audio_id)
@@ -46,7 +46,7 @@ async def delete_audio(audio_id: AudioId, db: DatabaseDep) -> None:
 @router.get(
     "/{audio_id}/recordings",
     summary="Get audio recordings",
-    description="Retrieve every recording (version) of an audio.",
+    description="List the recordings of this take.",
     response_model_exclude_none=True,
 )
 async def get_recordings(audio_id: AudioId, db: DatabaseDep) -> list[RecordingOutput]:
@@ -57,11 +57,17 @@ async def get_recordings(audio_id: AudioId, db: DatabaseDep) -> list[RecordingOu
     "/{audio_id}/recordings",
     status_code=status.HTTP_201_CREATED,
     summary="Add audio recording",
-    description="Upload one recording of an audio, with its metadata as a JSON form field.",
+    description="Upload a recording of this take with its metadata as a JSON form field.",
 )
 async def post_recording(
     audio_id: AudioId,
-    metadata: Annotated[str, Form(description="JSON-encoded recording metadata, including the required edition_id")],
+    metadata: Annotated[
+        str,
+        Form(
+            description='JSON-encoded recording metadata, e.g. {"edition_id":"ED123"}',
+            examples=['{"edition_id":"ED123"}'],
+        ),
+    ],
     file: Annotated[UploadFile, File(description="Audio file")],
     db: DatabaseDep,
     storage: StorageDep,

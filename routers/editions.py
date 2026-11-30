@@ -64,8 +64,7 @@ async def get_content(
     description="Generate a short-lived presigned URL for downloading the full base text directly from storage.",
 )
 async def get_content_url(edition_id: EditionId, db: DatabaseDep, storage: StorageDep) -> PresignedUrlResponse:
-    url, expires_at = await sign_edition_content_url(db, storage, edition_id)
-    return PresignedUrlResponse(url=url, expires_at=expires_at)
+    return await sign_edition_content_url(db, storage, edition_id)
 
 
 @router.get(

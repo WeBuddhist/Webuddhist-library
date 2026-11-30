@@ -10,6 +10,7 @@ from errors import DataValidationError
 from identifier import generate_id
 from models.content_operation import ContentOperation, DeleteOperation, InsertOperation
 from models.enums import AudioFormat
+from models.responses import PresignedUrlResponse
 from storage import PRESIGNED_URL_TTL_SECONDS, Storage, edition_key, recording_key
 
 if TYPE_CHECKING:
@@ -60,16 +61,19 @@ async def read_segment_content(db: Database, storage: Storage, segment_id: str, 
     return content[span.start : span.end]
 
 
-async def sign_edition_content_url(db: Database, storage: Storage, edition_id: str) -> tuple[str, datetime]:
-    state = await db.read(read_state, edition_id)
+async def _signed_url(storage: Storage, key: str) -> PresignedUrlResponse:
     expires_at = datetime.now(UTC) + timedelta(seconds=PRESIGNED_URL_TTL_SECONDS)
-    url = await storage.generate_url(state.stored_key)
-    return (url, expires_at)
+    return PresignedUrlResponse(url=await storage.generate_url(key), expires_at=expires_at)
 
 
-async def sign_recording_audio_url(db: Database, storage: Storage, recording_id: str) -> str:
+async def sign_edition_content_url(db: Database, storage: Storage, edition_id: str) -> PresignedUrlResponse:
+    state = await db.read(read_state, edition_id)
+    return await _signed_url(storage, state.stored_key)
+
+
+async def sign_recording_audio_url(db: Database, storage: Storage, recording_id: str) -> PresignedUrlResponse:
     key = await recording.get_storage_location(db, recording_id)
-    return await storage.generate_url(key)
+    return await _signed_url(storage, key)
 
 
 async def edit_content(db: Database, storage: Storage, edition_id: str, data: ContentOperation) -> None:

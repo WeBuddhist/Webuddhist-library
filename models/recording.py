@@ -9,7 +9,7 @@ from .enums import AudioFormat
 
 
 class RecordingInput(OpenPechaModel):
-    """One audio file of an Audio. `title` names the version, for example "With music"."""
+    """One file of an audio take. `title` names the version, for example "With music"."""
 
     title: LocalizedString | None = None
     duration_ms: int | None = Field(default=None, ge=0)
@@ -27,13 +27,6 @@ class RecordingOutput(RecordingInput):
     text_id: NonEmptyStr
     format: AudioFormat
     size_bytes: int
-
-
-class RecordingAudioUrl(OpenPechaModel):
-    """A short-lived link to a recording's audio file that any player can open without an API key."""
-
-    url: NonEmptyStr = Field(description="Presigned storage URL; supports range requests and seeking")
-    expires_in: int = Field(description="Seconds until the URL stops working", gt=0)
 
 
 class RecordingCue(OpenPechaModel):

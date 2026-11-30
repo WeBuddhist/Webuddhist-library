@@ -78,7 +78,8 @@ async def create_text(
 @router.get(
     "/{text_id}/editions",
     summary="List editions for a text",
-    description="Retrieve all editions (editions) for a given text.",
+    responses={404: {"description": "Text not found"}},
+    description="Retrieve all editions of a text, optionally filtered by type.",
 )
 async def get_editions(
     text_id: TextId, params: Annotated[EditionsQueryParams, Query()], db: DatabaseDep
@@ -103,7 +104,7 @@ async def create_edition(
 @router.get(
     "/{text_id}/audios",
     summary="List audios for a text",
-    description="Retrieve every audio (performance) that recites a text.",
+    description="Retrieve the audio records for this text.",
     response_model_exclude_none=True,
 )
 async def get_audios(text_id: TextId, db: DatabaseDep) -> list[AudioOutput]:
@@ -113,9 +114,9 @@ async def get_audios(text_id: TextId, db: DatabaseDep) -> list[AudioOutput]:
 @router.post(
     "/{text_id}/audios",
     status_code=status.HTTP_201_CREATED,
-    summary="Create an audio",
+    summary="Create an audio record",
     description=(
-        "Create an audio (one performance) that recites a text. It belongs to the text's Work. Upload its "
+        "Register one narrated, chanted, or sung take of this text. Upload its "
         "recordings with POST /v2/audios/{audio_id}/recordings."
     ),
 )

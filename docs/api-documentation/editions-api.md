@@ -172,6 +172,8 @@ Error responses:
 GET /v2/texts/{text_id}/editions
 ```
 
+Returns `404` for an unknown text and `[]` when an existing text has no matching editions.
+
 Optional query:
 
 | Query | Type | Description |

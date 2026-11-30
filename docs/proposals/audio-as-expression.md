@@ -47,7 +47,7 @@ An Audio needs only its Text. Clients must choose an edition for each Recording 
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST`, `GET` | `/v2/texts/{text_id}/audios` | Create an Audio for a text; list the Audios of a text |
+| `POST`, `GET` | `/v2/texts/{text_id}/audios` | Create or list audio records for a text |
 | `GET`, `PATCH`, `DELETE` | `/v2/audios/{audio_id}` | One Audio. The recited text cannot change. |
 | `POST`, `GET` | `/v2/audios/{audio_id}/recordings` | Upload a Recording (multipart, required `edition_id`); list Recordings |
 | `GET`, `PATCH`, `DELETE` | `/v2/recordings/{recording_id}` | One Recording (version name, duration) |
