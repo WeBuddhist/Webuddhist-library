@@ -1,71 +1,31 @@
-from typing import TYPE_CHECKING, LiteralString
+from typing import TYPE_CHECKING
 
 from database.content_state import touch_edition
 from database.database import Database
-from database.excerpt import read_annotations
-from database.repository import fetch_one, reading, writing
+from database.repository import reading, writing
 from models.annotation import FootnoteInput, NoteInput, NoteOutput, Span
 from models.enums import NoteType
 
-from .single_span import (
-    CREATE_SPAN_AND_METADATA,
-    DELETE_SPAN_AND_METADATA,
-    SINGLE_SPAN_RETURN,
-    create_single_span_annotation,
-)
+from .single_span import SingleSpanKind
 
 if TYPE_CHECKING:
     from neo4j import AsyncManagedTransaction
 
-
-GET_BY_ID_QUERY: LiteralString = f"""
-MATCH (span:Span)-[:SPAN_OF]->(annotation:Note {{id: $note_id}})
-    -[:HAS_TYPE]->(:NoteType {{name: $note_type}}),
-    (annotation)-[:NOTE_OF]->(edition:Edition)-[:EDITION_OF]->(text:Text)
-
-RETURN annotation.text AS text, {SINGLE_SPAN_RETURN}
-ORDER BY span.start, span.end
-"""
-GET_BY_EDITION_ID_QUERY: LiteralString = f"""
-MATCH (edition:Edition {{id: $edition_id}})<-[:NOTE_OF]-(annotation:Note)
-    -[:HAS_TYPE]->(annotation_type:NoteType {{name: $note_type}}),
-    (edition)-[:EDITION_OF]->(text:Text)
-MATCH (span:Span)-[:SPAN_OF]->(annotation)
-
-RETURN annotation.text AS text, {SINGLE_SPAN_RETURN}
-ORDER BY span.start, span.end, id
-"""
-CREATE_QUERY: LiteralString = f"""
-MATCH (edition:Edition {{id: $edition_id}})
-MERGE (annotation_type:NoteType {{name: $note_type}})
-CREATE (annotation:Note {{text: $text, id: $annotation_id}})-[:NOTE_OF]->(edition),
-    (annotation)-[:HAS_TYPE]->(annotation_type)
-{CREATE_SPAN_AND_METADATA}
-"""
-GET_EDITION_ID_QUERY: LiteralString = """
-MATCH (:NoteType {name: $note_type})<-[:HAS_TYPE]-(:Note {id: $note_id})-[:NOTE_OF]->(edition:Edition)
-RETURN edition.id AS edition_id
-"""
-DELETE_QUERY: LiteralString = f"""
-MATCH (annotation:Note {{id: $note_id}})-[:HAS_TYPE]->(:NoteType {{name: $note_type}})
-{DELETE_SPAN_AND_METADATA}
-"""
-DELETE_ALL_BY_TYPE_QUERY: LiteralString = f"""
-MATCH (annotation:Note)-[:NOTE_OF]->(:Edition {{id: $edition_id}}),
-    (annotation)-[:HAS_TYPE]->(:NoteType {{name: $note_type}})
-{DELETE_SPAN_AND_METADATA}
-"""
-DELETE_ALL_QUERY: LiteralString = f"""
-MATCH (annotation:Note)-[:NOTE_OF]->(:Edition {{id: $edition_id}})
-{DELETE_SPAN_AND_METADATA}
-"""
+NOTE = SingleSpanKind(
+    label="Note",
+    edge="NOTE_OF",
+    type_label="NoteType",
+    output=NoteOutput,
+    noun="Note",
+    fields="annotation.text AS text,",
+    properties="text: $text, ",
+    whole=True,
+)
 
 
 @writing
 async def add(tx: AsyncManagedTransaction, edition_id: str, note: NoteInput, note_type: NoteType) -> str:
-    return await create_single_span_annotation(
-        tx, CREATE_QUERY, edition_id, note, text=note.text, note_type=str(note_type)
-    )
+    return await NOTE.add(tx, edition_id, note, str(note_type), text=note.text)
 
 
 @writing
@@ -76,31 +36,19 @@ async def add_footnote(tx: AsyncManagedTransaction, edition_id: str, note: Footn
 
 @writing
 async def delete(tx: AsyncManagedTransaction, note_id: str, note_type: NoteType = NoteType.DURCHEN) -> None:
-    result = await tx.run(GET_EDITION_ID_QUERY, note_id=note_id, note_type=str(note_type))
-    record = await result.single()
-    if record is None:
-        return
-    await touch_edition(tx, record["edition_id"])
-    await tx.run(DELETE_QUERY, note_id=note_id, note_type=str(note_type))
+    await NOTE.delete(tx, note_id, str(note_type))
 
 
 @reading
 async def get(tx: AsyncManagedTransaction, note_id: str, note_type: NoteType = NoteType.DURCHEN) -> NoteOutput:
-    return await fetch_one(
-        tx,
-        GET_BY_ID_QUERY,
-        NoteOutput,
-        f"Note with ID '{note_id}' not found",
-        note_id=note_id,
-        note_type=str(note_type),
-    )
+    return await NOTE.get(tx, note_id, str(note_type))
 
 
-async def get_all(db: Database, edition_id: str, note_type: NoteType = NoteType.DURCHEN) -> list[NoteOutput]:
-    """An excerpt edition gets the source's notes that lie wholly inside one of its spans."""
-    return await db.read(
-        read_annotations, edition_id, GET_BY_EDITION_ID_QUERY, NoteOutput, whole=True, note_type=str(note_type)
-    )
+@reading
+async def get_all(
+    tx: AsyncManagedTransaction, edition_id: str, note_type: NoteType = NoteType.DURCHEN
+) -> list[NoteOutput]:
+    return await NOTE.get_all(tx, edition_id, str(note_type))
 
 
 async def add_durchen(db: Database, edition_id: str, note: NoteInput) -> str:
@@ -120,4 +68,4 @@ async def add_footnotes(tx: AsyncManagedTransaction, edition_id: str, notes: lis
 @writing
 async def delete_all_footnotes(tx: AsyncManagedTransaction, edition_id: str) -> None:
     await touch_edition(tx, edition_id)
-    await tx.run(DELETE_ALL_BY_TYPE_QUERY, edition_id=edition_id, note_type=str(NoteType.FOOTNOTE))
+    await NOTE.delete_all(tx, edition_id, str(NoteType.FOOTNOTE))

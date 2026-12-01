@@ -3,7 +3,7 @@ import json
 import logging
 import math
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, LiteralString, cast
 
@@ -11,7 +11,7 @@ from neo4j import AsyncDriver, AsyncManagedTransaction
 from pydantic.alias_generators import to_snake
 
 from database.conditions import CHANGED_RELATIONSHIPS, ENDPOINT_RELATIONSHIPS, ConditionCompiler
-from database.schema import NODES, RELATIONSHIPS, ConditionalRule, Relationship, property_flag
+from database.schema import NODES, RELATIONSHIPS, ConditionalRule, Property, Relationship, node_properties
 
 logger = logging.getLogger(__name__)
 
@@ -46,17 +46,14 @@ class Trigger:
     """A before-commit query and full-graph audit compiled from the same checks."""
 
     name: str
-    rules: dict[str, str]
+    checks: tuple[Check, ...]
     query: str
     audit_matches: str
 
-    def audit_query(self, exclude: str | None = None) -> str:
-        condition = f" AND NOT ({exclude})" if exclude else ""
-        return f"{self.audit_matches}{condition} RETURN DISTINCT violating_id, failure.rule AS rule"
-
-    @property
-    def audit(self) -> str:
-        return self.audit_query()
+    def audit_query(self, exclusions: Mapping[str, str] | None = None) -> str:
+        names = {check.name for check in self.checks}
+        excused = [f" AND NOT (failure.rule = '{n}' AND ({e}))" for n, e in (exclusions or {}).items() if n in names]
+        return f"{self.audit_matches}{''.join(excused)} RETURN DISTINCT violating_id, failure.rule AS rule"
 
 
 def _trigger(
@@ -75,7 +72,7 @@ def _trigger(
         WITH *, {id_expression} AS violating_id WHERE failure IS NOT NULL"""
     return Trigger(
         name or checks[0].name,
-        {c.name: c.message for c in checks},
+        checks,
         f"""{candidates} {violations}
             WITH failure, collect(DISTINCT violating_id) AS ids
             WITH collect(failure.rule + ': ' + failure.message + ' IDs: ' + string.join(ids, ', ')) AS errors
@@ -83,16 +80,6 @@ def _trigger(
             CALL apoc.util.validate(true, '%s', [string.join(errors, '; ')])
             RETURN null""",
         f"{scan} {violations}",
-    )
-
-
-def _rel_rule(name: str, message: str, rel: str, invalid: str) -> Trigger:
-    return _trigger(
-        f"""UNWIND {ENDPOINT_RELATIONSHIPS} AS rel WITH rel WHERE type(rel) = '{rel}'
-            WITH rel, startNode(rel) AS source, endNode(rel) AS target""",
-        f"MATCH (source)-[rel:{rel}]->(target)",
-        Check(name, message, invalid),
-        id_expression="coalesce(toStringOrNull(source.id), elementId(source))",
     )
 
 
@@ -147,67 +134,55 @@ def _relationship_triggers(
 ) -> Iterator[Trigger]:
     compiler = ConditionCompiler(definitions, nodes)
     pairs: dict[str, list[str]] = defaultdict(list)
-    no_self_sources: dict[str, list[str]] = defaultdict(list)
+    checks = []
     for definition in definitions:
         source, rel_type = definition.source, definition.type
-        target = "|".join(definition.per_target)
-        pairs[rel_type].append(f"(source:{source} AND target:{target})")
-        if not definition.allow_self:
-            no_self_sources[rel_type].append(source)
+        pairs[rel_type].append(f"(source:{source} AND target:{'|'.join(definition.per_target)})")
         name = f"enforce_{to_snake(source)}_{rel_type.lower()}"
         for index, rule in enumerate((None, *definition.conditions)):
             yield from _relationship_degrees(name, definition, compiler, rule, index)
         for prop, field in definition.properties.items():
-            invalid = _invalid_property(f"rel.{prop}", field)
-            if invalid:
-                message = field.get("description") or f"{source}.{rel_type}.{prop} violates its property definition"
-                yield _rel_rule(f"{name}_{prop}_property", message, rel_type, f"source:{source} AND ({invalid})")
-    for rel_type, allowed_pairs in pairs.items():
-        name = f"enforce_{rel_type.lower()}_target"
-        message = "These record types cannot be linked by this relationship in this direction."
-        yield _rel_rule(name, message, rel_type, "NOT (" + " OR ".join(allowed_pairs) + ")")
-        if sources := no_self_sources.get(rel_type):
-            invalid = "source = target"
-            if len(sources) != len(allowed_pairs):
-                invalid += " AND source:" + "|".join(sources)
-            message = "A record cannot link to itself through this relationship."
-            yield _rel_rule(f"enforce_no_self_{rel_type.lower()}", message, rel_type, invalid)
+            if invalid := _invalid_property(f"rel.{prop}", field):
+                message = field.description or f"{source}.{rel_type}.{prop} violates its property definition"
+                invalid = f"type(rel) = '{rel_type}' AND source:{source} AND ({invalid})"
+                checks.append(Check(f"{name}_{prop}_property", message, invalid))
+    message = "These record types cannot be linked by this relationship in this direction."
+    for rel_type, allowed in pairs.items():
+        invalid = f"type(rel) = '{rel_type}' AND NOT ({' OR '.join(allowed)})"
+        checks.append(Check(f"enforce_{rel_type.lower()}_target", message, invalid))
+    message = "A record cannot link to itself through this relationship."
+    checks.append(Check("enforce_no_self_relationship", message, "source = target"))
+    yield _trigger(
+        f"""UNWIND {ENDPOINT_RELATIONSHIPS} AS rel WITH rel WHERE type(rel) IN {json.dumps(list(pairs))}
+            WITH rel, startNode(rel) AS source, endNode(rel) AS target""",
+        f"MATCH (source)-[rel:{'|'.join(pairs)}]->(target)",
+        *checks,
+        name="enforce_relationships",
+        id_expression="coalesce(toStringOrNull(source.id), elementId(source))",
+    )
 
 
 _CYPHER_TYPES = {"string": "STRING", "integer": "INTEGER", "boolean": "BOOLEAN", "datetime": "ZONED DATETIME"}
 
 
-def _invalid_property(field: str, spec: dict[str, Any], *extra_options: str) -> str:
-    if unknown := spec.keys() - {"type", "required", "description", *extra_options}:
-        raise ValueError(f"Unknown property options for {field}: {sorted(unknown)}")
-    if (description := spec.get("description")) is not None and not isinstance(description, str):
-        raise TypeError(f"{field}: description must be a string")
-    required = property_flag(field, spec, "required")
-    if spec["type"] == "any":
-        return f"{field} IS NULL" if required else ""
+def _invalid_property(field: str, spec: Property) -> str:
+    if spec.type == "any":
+        return f"{field} IS NULL" if spec.required else ""
     # A nullable Cypher type admits missing optional properties.
-    nullable = " NOT NULL" if required else ""
-    return f"NOT ({field} IS :: {_CYPHER_TYPES[spec['type']]}{nullable})"
+    nullable = " NOT NULL" if spec.required else ""
+    return f"NOT ({field} IS :: {_CYPHER_TYPES[spec.type]}{nullable})"
 
 
-def _property_triggers() -> Iterator[Trigger]:
-    for label, node in NODES.items():
-        name = f"enforce_{to_snake(label)}"
-        checks = {}
-        for prop, spec in node.get("properties", {}).items():
-            invalid = _invalid_property(f"node.{prop}", spec, "unique", "indexed")
-            if invalid:
-                message = spec.get("description") or f"Invalid {label}.{prop}"
-                checks[prop] = Check(f"{name}_{prop}_property", message, invalid)
-        if checks:
-            # Only creation, gaining the label, or an edit to a checked property can invalidate it.
-            candidates = f"""
-                UNWIND apoc.coll.subtract($createdNodes + coalesce($assignedLabels[{json.dumps(label)}], [])
-                    + coll.flatten([key IN {json.dumps(list(checks))} | [entry IN
-                        coalesce($assignedNodeProperties[key], []) + coalesce($removedNodeProperties[key], [])
-                        | entry.node]]), $deletedNodes) AS node
-                WITH node WHERE node:{label}"""
-            yield _trigger(candidates, f"MATCH (node:{label})", *checks.values(), name=f"{name}_properties")
+def _property_trigger(nodes: dict[str, dict[str, Any]] = NODES) -> Trigger:
+    checks = []
+    for label, properties in node_properties(nodes).items():
+        for prop, spec in properties.items():
+            if invalid := _invalid_property(f"node.{prop}", spec):
+                message = spec.description or f"Invalid {label}.{prop}"
+                invalid = f"node:{label} AND ({invalid})"
+                checks.append(Check(f"enforce_{to_snake(label)}_{prop}_property", message, invalid))
+    candidates = f"{_CHANGED_NODES} UNWIND changedNodes AS node WITH DISTINCT node"
+    return _trigger(candidates, "MATCH (node)", *checks, name="enforce_node_properties")
 
 
 _TOC_INVALID = """
@@ -224,7 +199,7 @@ _TOC_INVALID = """
 
 TRIGGERS = [
     *_relationship_triggers(),
-    *_property_triggers(),
+    _property_trigger(),
     _trigger(
         f"""
         {_CHANGED_NODES}
@@ -304,7 +279,7 @@ TRIGGERS = [
     ),
 ]
 
-RULE_DESCRIPTIONS = {name: description for trigger in TRIGGERS for name, description in trigger.rules.items()}
+RULE_DESCRIPTIONS = {check.name: check.message for trigger in TRIGGERS for check in trigger.checks}
 
 
 async def install_triggers(driver: AsyncDriver, database: str = DATABASE_NAME) -> None:
@@ -373,8 +348,7 @@ async def audit_triggers(
     async def read(tx: AsyncManagedTransaction) -> dict[str, list[str]]:
         found: dict[str, list[str]] = {}
         for trigger in TRIGGERS:
-            query = trigger.audit_query(exclusions.get(trigger.name) if exclusions else None)
-            result = await tx.run(cast(LiteralString, query))
+            result = await tx.run(cast(LiteralString, trigger.audit_query(exclusions)))
             async for record in result:
                 found.setdefault(record["rule"], []).append(str(record["violating_id"]))
         return found

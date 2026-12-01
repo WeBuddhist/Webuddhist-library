@@ -107,7 +107,7 @@ async def test_moving_a_text_credit_to_audio_rechecks_its_existing_role(test_dat
             DELETE old CREATE (a)-[:HAS_CONTRIBUTION]->(c)
             RETURN elementId(c) AS id
         """, text_id=text_id, audio_id=audio_id)).single(strict=True)
-        assert await (await tx.run(rule.audit)).value("violating_id") == [credit["id"]]
+        assert await (await tx.run(rule.audit_query())).value("violating_id") == [credit["id"]]
         with pytest.raises(ClientError, match=rule.name):
             await tx.commit()
 

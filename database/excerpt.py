@@ -11,10 +11,8 @@ from database.repository import fetch_all
 from database.span import adjust_annotation_span
 from errors import DataConflictError, DataValidationError
 from models.annotation import (
-    BibliographicMetadataOutput,
-    MarkOutput,
-    NoteOutput,
     SegmentOutput,
+    SingleSpanAnnotation,
     Span,
     TableOfContentsOutput,
     TableOfContentsSectionOutput,
@@ -82,9 +80,7 @@ class ExcerptMap:
     def owner(self) -> dict[str, str]:
         return {"edition_id": self.edition_id, "text_id": self.text_id}
 
-    def project_annotations[T: (NoteOutput, MarkOutput, BibliographicMetadataOutput)](
-        self, annotations: list[T], *, whole: bool = False
-    ) -> list[T]:
+    def project_annotations[T: SingleSpanAnnotation](self, annotations: list[T], *, whole: bool = False) -> list[T]:
         return [
             annotation.model_copy(update=self.owner | {"span": span})
             for piece in self.slices
@@ -114,14 +110,14 @@ async def read_edition[T](tx: AsyncManagedTransaction, edition_id: str, read: Ed
     return await read_value(tx, edition_id, through_source)
 
 
-async def read_annotations[T: (NoteOutput, MarkOutput, BibliographicMetadataOutput)](
+async def read_annotations[T: SingleSpanAnnotation](
     tx: AsyncManagedTransaction,
     edition_id: str,
     query: LiteralString,
     model: type[T],
     *,
     whole: bool = False,
-    **params: str,
+    **params: str | None,
 ) -> list[T]:
     """Single-span annotations of the edition; an excerpt edition gets its source's, projected by `whole`."""
 

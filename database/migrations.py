@@ -97,11 +97,9 @@ LEGACY_RECORDINGS_QUERY: LiteralString = """
 # Only omit failures on the actual nodes and edges that conversion repairs. IDs are unique per label.
 _LEGACY = "EXISTS { (node:Recording)-[:RECORDING_OF]->(:Edition) }"
 _RECORDING_REPAIRS = {
-    "enforce_recording_follows": f"failure.rule = 'enforce_recording_follows' AND {_LEGACY}",
-    "enforce_recording_rendition_of": f"failure.rule = 'enforce_recording_rendition_of' AND {_LEGACY}",
-    "enforce_recording_properties": (
-        f"failure.rule = 'enforce_recording_audio_key_property' AND node.audio_key IS NULL AND {_LEGACY}"
-    ),
+    "enforce_recording_follows": _LEGACY,
+    "enforce_recording_rendition_of": _LEGACY,
+    "enforce_recording_audio_key_property": f"node.audio_key IS NULL AND {_LEGACY}",
     "enforce_recording_follows_recited_text": "EXISTS { (node)-[:RECORDING_OF]->(edition) }",
     **{
         f"enforce_{rel}_target": f"EXISTS {{ (source:Recording)-[:RECORDING_OF]->(:Edition) }} AND target:{target}"

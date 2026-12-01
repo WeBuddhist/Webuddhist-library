@@ -132,7 +132,7 @@ def skip_span_validation(monkeypatch):
 async def test_note_create_strictly_returns_neo4j_id(monkeypatch, skip_span_validation):
     monkeypatch.setattr(single_span_module, "generate_id", lambda: "submitted-note-id")
     create_result = TrackingResult({"id": "neo4j-note-id"})
-    tx = FakeTransaction({note_database.CREATE_QUERY: create_result})
+    tx = FakeTransaction({note_database.NOTE.create_query: create_result})
     returned_id = await note_database.add(
         tx, "edition-id", NoteInput(span=Span(start=0, end=1), text="note"), "durchen"
     )
@@ -156,9 +156,9 @@ async def test_footnote_create_stores_empty_span_with_note_type(monkeypatch, ski
     returned_id = await note_database.add_footnote(tx, "edition-id", FootnoteInput(position=position, text="footnote"))
     assert returned_id == "neo4j-footnote-id"
     [(query, params)] = tx.calls
-    assert query == note_database.CREATE_QUERY
+    assert query == note_database.NOTE.create_query
     assert (params["span_start"], params["span_end"]) == (position, position)
-    assert params["note_type"] == "footnote"
+    assert params["type"] == "footnote"
 
 
 async def test_footnote_create_rejects_position_beyond_content(monkeypatch):
@@ -170,18 +170,9 @@ async def test_footnote_create_rejects_position_beyond_content(monkeypatch):
     assert tx.calls == []
 
 
-@pytest.mark.parametrize(
-    "query",
-    [
-        note_database.GET_BY_ID_QUERY,
-        note_database.GET_BY_EDITION_ID_QUERY,
-        note_database.GET_EDITION_ID_QUERY,
-        note_database.DELETE_QUERY,
-        note_database.DELETE_ALL_BY_TYPE_QUERY,
-    ],
-)
+@pytest.mark.parametrize("query", ["get_query", "get_all_query", "edition_query", "delete_all_query"])
 def test_note_queries_filter_by_note_type(query):
-    assert "NoteType {name: $note_type}" in query
+    assert "$type IS NULL OR" in getattr(note_database.NOTE, query)
 
 
 def test_footnote_output_takes_position_from_note_span():
@@ -206,21 +197,23 @@ def test_footnote_output_takes_position_from_note_span():
 
 async def test_delete_note_touches_its_edition_then_deletes(monkeypatch):
     touch = AsyncMock()
-    monkeypatch.setattr(note_database, "touch_edition", touch)
+    monkeypatch.setattr(single_span_module, "touch_edition", touch)
     tx = RecordingTransaction({"edition_id": "edition-id"})
     await note_database.delete(tx, "note-id", NoteType.FOOTNOTE)
     touch.assert_awaited_once_with(tx, "edition-id")
-    params = {"note_id": "note-id", "note_type": "footnote"}
-    assert tx.calls == [(note_database.GET_EDITION_ID_QUERY, params), (note_database.DELETE_QUERY, params)]
+    assert tx.calls == [
+        (note_database.NOTE.edition_query, {"id": "note-id", "type": "footnote"}),
+        (note_database.NOTE.delete_query, {"id": "note-id"}),
+    ]
 
 
 async def test_delete_note_of_other_type_touches_nothing(monkeypatch):
     touch = AsyncMock()
-    monkeypatch.setattr(note_database, "touch_edition", touch)
+    monkeypatch.setattr(single_span_module, "touch_edition", touch)
     tx = RecordingTransaction(None)
     await note_database.delete(tx, "durchen-id", NoteType.FOOTNOTE)
     touch.assert_not_awaited()
-    assert tx.calls == [(note_database.GET_EDITION_ID_QUERY, {"note_id": "durchen-id", "note_type": "footnote"})]
+    assert tx.calls == [(note_database.NOTE.edition_query, {"id": "durchen-id", "type": "footnote"})]
 
 
 async def test_delete_all_footnotes_touches_edition_and_sends_note_type(monkeypatch):
@@ -229,7 +222,7 @@ async def test_delete_all_footnotes_touches_edition_and_sends_note_type(monkeypa
     tx = RecordingTransaction()
     await note_database.delete_all_footnotes(FakeDatabase(tx), "edition-id")
     touch.assert_awaited_once_with(tx, "edition-id")
-    assert tx.calls == [(note_database.DELETE_ALL_BY_TYPE_QUERY, {"edition_id": "edition-id", "note_type": "footnote"})]
+    assert tx.calls == [(note_database.NOTE.delete_all_query, {"edition_id": "edition-id", "type": "footnote"})]
 
 
 async def test_delete_all_footnotes_raises_when_edition_missing(monkeypatch):
@@ -243,7 +236,7 @@ async def test_delete_all_footnotes_raises_when_edition_missing(monkeypatch):
 async def test_bibliographic_create_strictly_returns_neo4j_id(monkeypatch, skip_span_validation):
     monkeypatch.setattr(single_span_module, "generate_id", lambda: "submitted-bibliographic-id")
     create_result = TrackingResult({"id": "neo4j-bibliographic-id"})
-    tx = FakeTransaction({bibliographic.CREATE_QUERY: create_result})
+    tx = FakeTransaction({bibliographic.BIBLIOGRAPHY.create_query: create_result})
     returned_id = await bibliographic.add(
         tx, "edition-id", BibliographicMetadataInput(span=Span(start=0, end=1), type=BibliographyType.COLOPHON)
     )
@@ -253,7 +246,7 @@ async def test_bibliographic_create_strictly_returns_neo4j_id(monkeypatch, skip_
 async def test_mark_create_strictly_returns_neo4j_id(monkeypatch, skip_span_validation):
     monkeypatch.setattr(single_span_module, "generate_id", lambda: "submitted-mark-id")
     create_result = TrackingResult({"id": "neo4j-mark-id"})
-    tx = FakeTransaction({mark.CREATE_QUERY: create_result})
+    tx = FakeTransaction({mark.MARK.create_query: create_result})
     returned_id = await mark.add(tx, "edition-id", MarkInput(span=Span(start=0, end=1)), MarkType.YIGCHUNG)
     assert_strict_neo4j_id(create_result, returned_id, "id")
 

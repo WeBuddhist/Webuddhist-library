@@ -44,8 +44,8 @@ async def test_conversion_checks_existing_recording_links(test_database, extra_l
         assert bad == ([] if convertible else ["legacy"])
         if convertible:
             for trigger in TRIGGERS:
-                if exclusion := migrations._RECORDING_REPAIRS.get(trigger.name):
-                    assert await (await tx.run(trigger.audit_query(exclusion))).value() == [], trigger.name
+                rows = await (await tx.run(trigger.audit_query(migrations._RECORDING_REPAIRS))).data()
+                assert [row for row in rows if row["rule"] in migrations._RECORDING_REPAIRS] == [], trigger.name
             await tx.run(migrations.UPGRADE_RECORDING_QUERY, recording_id="legacy", audio_id="performance")
             editions = await tx.run("MATCH (:Recording {id:'legacy'})-[:FOLLOWS]->(e) RETURN e.id")
             assert await editions.value() == [edition_id]
@@ -63,9 +63,8 @@ async def test_migration_exempts_only_recording_fields_and_links_it_repairs(test
         """)
         errors = {}
         for trigger in TRIGGERS:
-            if exclusion := migrations._RECORDING_REPAIRS.get(trigger.name):
-                for row in await (await tx.run(trigger.audit_query(exclusion))).data():
-                    errors.setdefault(row["rule"], set()).add(row["violating_id"])
+            for row in await (await tx.run(trigger.audit_query(migrations._RECORDING_REPAIRS))).data():
+                errors.setdefault(row["rule"], set()).add(row["violating_id"])
         assert errors["enforce_recording_audio_key_property"] == {"legacy", "modern"}
         assert errors["enforce_recording_follows"] == {"modern"}
         assert errors["enforce_has_language_target"] == errors["enforce_has_license_target"] == {"legacy"}
@@ -274,7 +273,7 @@ async def test_title_language_relationship_updates_cannot_create_duplicates(test
     async with db.get_session() as session, await session.begin_transaction() as tx:
         await tx.run("MATCH (:LocalizedText {text:'Same spelling'})-[tag:HAS_LANGUAGE]->() SET tag.bcp47 = [1]")
         title_rule = next(trigger for trigger in TRIGGERS if trigger.name == "enforce_text_title_unique")
-        assert await (await tx.run(title_rule.audit)).value() == []
+        assert await (await tx.run(title_rule.audit_query())).value() == []
         await tx.rollback()
 
 

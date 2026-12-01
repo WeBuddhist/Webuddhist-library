@@ -129,15 +129,11 @@ async def delete(tx: AsyncManagedTransaction, edition_id: str) -> None:
         )
     else:
         await segmentation_database.delete_by_edition(tx, edition_id)
-    for query in (
-        pagination_database.DELETE_ALL_QUERY,
-        table_of_contents.DELETE_ALL_QUERY,
-        bibliographic.DELETE_ALL_QUERY,
-        note.DELETE_ALL_QUERY,
-        mark.DELETE_ALL_QUERY,
-        DELETE_QUERY,
-    ):
+    for query in (pagination_database.DELETE_ALL_QUERY, table_of_contents.DELETE_ALL_QUERY):
         await tx.run(query, edition_id=edition_id)
+    for kind in (bibliographic.BIBLIOGRAPHY, note.NOTE, mark.MARK):
+        await kind.delete_all(tx, edition_id)
+    await tx.run(DELETE_QUERY, edition_id=edition_id)
 
 
 async def _create(

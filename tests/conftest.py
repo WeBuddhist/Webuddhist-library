@@ -226,6 +226,7 @@ async def test_database(_neo4j_database):
             CREATE (:BibliographyType {name: 'person'})
             CREATE (:BibliographyType {name: 'title'})
             CREATE (:BibliographyType {name: 'author'})
+            CREATE (:MarkType {name: 'yigchung'})
             CREATE (app:Application {id: 'test_application', name: 'Test Application'})
             CREATE (cat:Category {id: 'category'})-[:BELONGS_TO]->(app)
             CREATE (nomen:Nomen {id: 'category_nomen'})

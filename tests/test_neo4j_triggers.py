@@ -4,28 +4,19 @@ import asyncio
 import pytest
 from neo4j.exceptions import ClientError
 from pydantic.alias_generators import to_snake
+from pydantic import ValidationError
 from ruamel.yaml.constructor import ConstructorError, DuplicateKeyError
 
 from database.neo4j_triggers import (
     SYSTEM_DATABASE_NAME,
     TRIGGERS,
-    _property_triggers,
+    _property_trigger,
     _relationship_triggers,
     install_triggers,
     wait_for_triggers,
 )
 from database.schema import NODES, RELATIONSHIPS, _load_schema, _property_schema, relationships
 from tests.conftest import NEO4J_TRIGGER_REFRESH_SECONDS
-
-
-def test_allow_self_is_scoped_to_the_declaring_source():
-    nodes = {
-        "Left": {"relationships": {"LINK": [{"target": "Left", "cardinality": "0..* -> 0..1"}]}},
-        "Right": {"relationships": {"LINK": [{"target": ["Left", "Right"], "cardinality": "0..* -> 0..1", "allow_self": True}]}},
-    }
-    rule = next(rule for rule in _relationship_triggers(tuple(relationships(nodes))) if rule.name == "enforce_no_self_link")
-    assert "source = target AND source:Left" in rule.query
-    assert "source = target AND source:Left" in rule.audit
 
 
 def _query_with_metadata(setup_query: str, **event_changes: str) -> str:
@@ -56,7 +47,7 @@ async def _assert_degree_violations(session, rules, ids, expected):
     """)
     rejected = set()
     for rule in rules:
-        bad = set(await (await session.run(rule.audit)).value("violating_id"))
+        bad = set(await (await session.run(rule.audit_query())).value("violating_id"))
         assert bad and bad <= ids
         rejected.update(bad)
         await (await session.run(event, ids=sorted(ids - bad), trigger_query=rule.query)).consume()
@@ -95,7 +86,7 @@ async def test_combined_degree_counts_wrong_targets_only_toward_the_maximum(test
             CREATE (:Sample {id:'missing'})-[:REFERS]->(:Other),
                    (s:Sample {id:'extra'})-[:REFERS]->(:Owner), (s)-[:REFERS]->(:Other)
         """)).consume()
-        assert {(r["violating_id"], r["rule"]) async for r in await session.run(rule.audit)} == {
+        assert {(r["violating_id"], r["rule"]) async for r in await session.run(rule.audit_query())} == {
             ("missing", rule.name), ("extra", rule.name + "_max_one"),
         }
 
@@ -208,14 +199,14 @@ def test_predicate_list_preserves_literal_types():
         "target": "Owner", "when": {"properties": {"kind": ["1", 1, False, 0.5]}},
         "cardinality": "0..* -> 1",
     }).values()
-    for query in (rule.query, rule.audit):
+    for query in (rule.query, rule.audit_query()):
         assert 'r["kind"] IN ["1", 1, false, 0.5]' in query
 
 
 def test_property_declarations_reject_obsolete_enum_lists(monkeypatch):
     monkeypatch.setitem(NODES, "Example", {"properties": {"kind": {"type": "string", "one_of": ["a"]}}})
-    with pytest.raises(ValueError, match="Unknown property options.*one_of"):
-        list(_property_triggers())
+    with pytest.raises(ValidationError, match="one_of"):
+        _property_trigger()
 
 
 @pytest.mark.parametrize("on_edge", [False, True])
@@ -225,12 +216,12 @@ def test_property_description_must_be_text(monkeypatch, on_edge):
         nodes = {"Sample": {"relationships": {"REFERS": [
             {"target": "Owner", "cardinality": "0..* -> 1", "properties": fields},
         ]}}, "Owner": {}}
-        triggers = _relationship_triggers(tuple(relationships(nodes)), nodes=nodes)
+        build = lambda: list(_relationship_triggers(tuple(relationships(nodes)), nodes=nodes))
     else:
         monkeypatch.setitem(NODES, "Sample", {"properties": fields})
-        triggers = _property_triggers()
-    with pytest.raises(TypeError, match=r"kind.*description must be a string"):
-        list(triggers)
+        build = _property_trigger
+    with pytest.raises(ValidationError, match=r"kind\.description"):
+        build()
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -260,10 +251,10 @@ async def test_recursive_when_rechecks_an_owner_after_a_remote_edit(test_databas
                    (wrongKind:Marker)-[:FLAG {active:true}]->(o), (wrongKind)-[:MARKS]->(:Kind)
         """)).consume()
         for check in checks.values():
-            assert await (await session.run(check.audit)).value() == []
+            assert await (await session.run(check.audit_query())).value() == []
         match = "MATCH (:Marker {id:'edit'})-[flag:FLAG]->(:Owner), (kind:Kind {id:'edit'})"
         await (await session.run(f"{match} {edit}")).consume()
-        assert await (await session.run(minimum.audit)).value() == ["s"]
+        assert await (await session.run(minimum.audit_query())).value() == ["s"]
         # Only the remote property event is supplied. The trigger must find s by traversing back.
         event = f"""{match} RETURN flag, kind, [] AS createdNodes, [] AS createdRelationships,
             [] AS deletedRelationships, [] AS deletedNodes"""
@@ -291,7 +282,7 @@ async def test_endpoint_when_counts_and_rechecks_both_ends(test_database, scope,
         # Only the FLAG relationship changed. Check both its endpoint and the owner one hop away.
         for name, violation, changed, bad in [(own, own, "isolated", "isolated"), (opposite, opposite + "_max_one", "b", "peer")]:
             trigger = checks[name]
-            assert await (await session.run(trigger.audit)).value() == [bad]
+            assert await (await session.run(trigger.audit_query())).value() == [bad]
             event = f"""MATCH (n:{label} {{id:$changed}})-[r:FLAG]-(:Marker)
                 RETURN [] AS createdNodes, [r] AS createdRelationships, [] AS deletedRelationships, [] AS deletedNodes"""
             with pytest.raises(ClientError, match=f"{violation}.*{bad}"):
@@ -299,8 +290,8 @@ async def test_endpoint_when_counts_and_rechecks_both_ends(test_database, scope,
 
         # Removing the far label deactivates all flags. The peer now has zero qualifying links.
         await (await session.run("MATCH (m:Marker) SET m:FormerMarker REMOVE m:Marker")).consume()
-        assert await (await session.run(checks[own].audit)).value() == []
-        assert await (await session.run(checks[opposite].audit)).value() == ["peer"]
+        assert await (await session.run(checks[own].audit_query())).value() == []
+        assert await (await session.run(checks[opposite].audit_query())).value() == ["peer"]
         event = "MATCH (m:FormerMarker) RETURN [m] AS createdNodes, [] AS createdRelationships, [] AS deletedRelationships, [] AS deletedNodes"
         query = _query_with_metadata(event, createdNodes="[]", removedLabels="{Marker: createdNodes}")
         with pytest.raises(ClientError, match=f"{opposite}.*peer"):
@@ -332,7 +323,7 @@ async def test_edge_when_applies_all_matching_rules_to_edits(test_database, matc
             assert len(checks) == 2
             for name, trigger in checks.items():
                 bad = "t" if "_per_owner" in name else "s"
-                assert await (await session.run(trigger.audit)).value() == [bad]
+                assert await (await session.run(trigger.audit_query())).value() == [bad]
                 query = _query_with_metadata(event, createdRelationships="[]",
                                              assignedRelationshipProperties="{active:[{relationship:createdRelationships[0]}]}")
                 with pytest.raises(ClientError, match=f"{name}.*{bad}"):
@@ -341,7 +332,7 @@ async def test_edge_when_applies_all_matching_rules_to_edits(test_database, matc
             MATCH (:Sample {id:'s'})-[r:REFERS {active:false}]->(:Owner {id:'t'}) REMOVE r.active
         """)).consume()
         for trigger in _when_triggers(*rules).values():
-            assert await (await session.run(trigger.audit)).value() == []
+            assert await (await session.run(trigger.audit_query())).value() == []
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -362,9 +353,8 @@ async def test_installed_original_when_rechecks_property_edits(client, test_data
 @pytest.mark.parametrize(("second", "message"), [
     ({"target": ["Other", "Owner"], "cardinality": "0..* -> 1"}, "duplicate target Owner"),
     ({"target": "Other", "cardinality": "0..* -> 0..1"}, "number of targets per source"),
-    ({"target": "Other", "cardinality": "0..* -> 1", "allow_self": True}, "properties and allow_self"),
     ({"target": "Other", "cardinality": "0..* -> 1", "properties": {"index": {"type": "integer"}}},
-     "properties and allow_self"),
+     "agree on properties"),
 ])
 def test_inconsistent_relationship_rules(second, message):
     rules = [{"target": "Owner", "cardinality": "1 -> 1"}, second]
@@ -405,9 +395,9 @@ def test_property_indexes_accept_yaml_aliases_and_skip_constraint_backed_indexes
     nodes = _load_schema("""
         Sample:
           properties:
-            id: {unique: &enabled true, indexed: *enabled}
-            reference: {indexed: *enabled}
-            description: {indexed: false}
+            id: {type: string, unique: &enabled true, indexed: *enabled}
+            reference: {type: string, indexed: *enabled}
+            description: {type: string, indexed: false}
     """)
     unique, indexes = _property_schema(nodes)
     assert unique == {"sample_id_unique": ("Sample", "id")}
@@ -420,31 +410,31 @@ def test_boolean_aliases_keep_their_type_in_rules_and_predicates():
           relationships:
             LINK:
               - target: Sample
-                allow_self: &enabled true
                 cardinality: "0..* -> 0..*"
-                properties: {active: {type: boolean}}
+                properties: {active: {type: boolean, required: &enabled true}}
               - target: Sample
                 when: {properties: {active: *enabled}}
                 cardinality: 0
     """)
     rule, = relationships(nodes)
-    assert rule.allow_self is True and rule.conditions[0].when["properties"]["active"] is True
+    assert rule.properties["active"].required is True and rule.conditions[0].when["properties"]["active"] is True
 
 
 def test_index_cannot_shadow_a_constraint_name():
-    nodes = {"Sample": {"properties": {"id": {"unique": True}, "id_unique": {"indexed": True}}}}
+    nodes = {"Sample": {"properties": {"id": {"type": "string", "unique": True},
+                                       "id_unique": {"type": "string", "indexed": True}}}}
     with pytest.raises(ValueError, match="Duplicate index or constraint name: sample_id_unique"):
         _property_schema(nodes)
 
 
 @pytest.mark.parametrize("flag", ["unique", "indexed"])
 def test_index_flags_require_booleans(flag):
-    with pytest.raises(TypeError, match=rf"Sample\.name: {flag} must be a boolean"):
-        _property_schema({"Sample": {"properties": {"name": {flag: "false"}}}})
+    with pytest.raises(ValidationError, match=rf"Sample\.name\.{flag}"):
+        _property_schema({"Sample": {"properties": {"name": {"type": "string", flag: "false"}}}})
 
 
 @pytest.mark.parametrize(("option", "value", "error"), [
-    ("required", "false", TypeError), ("unique", True, ValueError),
+    ("required", "false", ValidationError), ("unique", True, ValidationError),
 ])
 def test_invalid_edge_property_flags(option, value, error):
     nodes = {"Sample": {"relationships": {"LINK": [{
@@ -650,20 +640,19 @@ def _build_trigger_cases() -> dict[str, str]:
                 cases[reverse] = _created_node_case(owner)
             if bound in {"1", "0..1"}:
                 cases[f"{reverse}_max_one"] = _required_max_one_case(owner, rel, label, reverse=True)
-        if not definition.allow_self:
-            cases[f"enforce_no_self_{rel.lower()}"] = _creation(f"CREATE (n:{label})-[r:{rel}]->(n)", edges="[r]")
+        cases["enforce_no_self_relationship"] = _creation(f"CREATE (n:{label})-[r:{rel}]->(n)", edges="[r]")
         cases[f"enforce_{rel.lower()}_target"] = _edge_case(label, rel, "WrongTarget")
         for prop, spec in definition.properties.items():
-            if spec["type"] != "any":
+            if spec.type != "any":
                 cases[f"{base}_{prop}_property"] = _edge_case(label, rel, target, f"{prop}: ['wrong type']")
-            elif spec.get("required"):
+            elif spec.required:
                 cases[f"{base}_{prop}_property"] = _edge_case(label, rel, target)
     assert set(cases) == set(TRIGGER_QUERY_BY_NAME)
     return cases
 
 
 TRIGGER_QUERY_BY_NAME = {
-    name: trigger.query for trigger in TRIGGERS for name in trigger.rules
+    check.name: trigger.query for trigger in TRIGGERS for check in trigger.checks
 }
 TRIGGER_CASES = _build_trigger_cases()
 
@@ -681,14 +670,14 @@ async def test_nomen_alternatives_share_a_target_but_cannot_extend_either_end(te
             MATCH (alt:Nomen), (main:Nomen {id:'main'}) WHERE alt.id IN ['first', 'second']
             CREATE (alt)-[:ALTERNATIVE_OF]->(main)
         """)).consume()
-        assert await (await session.run(rule.audit)).value() == []
+        assert await (await session.run(rule.audit_query())).value() == []
         for source, target, middle in [('main', 'other', 'main'), ('other', 'first', 'first')]:
             async with await session.begin_transaction() as tx:
                 await (await tx.run("""
                     MATCH (s:Nomen {id:$source}), (t:Nomen {id:$target})
                     CREATE (s)-[:ALTERNATIVE_OF]->(t)
                 """, source=source, target=target)).consume()
-                assert await (await tx.run(rule.audit)).value() == [middle]
+                assert await (await tx.run(rule.audit_query())).value() == [middle]
                 with pytest.raises(ClientError, match=rf"{rule.name}.*IDs: {middle}"):
                     await tx.commit()
 
@@ -739,7 +728,7 @@ async def test_excerpt_rule_audits_its_invalid_shape(test_database, name):
     rule = next(t for t in TRIGGERS if t.name == name)
     async with test_database.get_session() as session, await session.begin_transaction() as tx:
         await (await tx.run(EXCERPT_EDITION_CASES[name])).consume()
-        assert len(await (await tx.run(rule.audit)).value("violating_id")) == 1
+        assert len(await (await tx.run(rule.audit_query())).value("violating_id")) == 1
         await tx.rollback()
 
 

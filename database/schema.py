@@ -76,9 +76,19 @@ class ConditionalRule(_CardinalityRule):
             raise ValueError(f"{name}: undeclared edge properties {sorted(unknown)}")
 
 
+class Property(BaseModel, extra="forbid"):
+    type: Literal["string", "integer", "boolean", "datetime", "any"]
+    required: bool = False
+    description: str | None = None
+
+
+class NodeProperty(Property):
+    unique: bool = False
+    indexed: bool = False
+
+
 class _Rule(_CardinalityRule):
-    properties: dict[str, Any] = Field(default_factory=dict)
-    allow_self: bool = False
+    properties: dict[str, Property] = Field(default_factory=dict)
 
 
 _RULES = TypeAdapter(dict[str, dict[str, _NonEmpty[list[_Rule | ConditionalRule]]]])
@@ -90,8 +100,7 @@ class Relationship:
     type: str
     per_source: Multiplicity
     per_target: dict[str, Multiplicity]
-    properties: dict[str, Any]
-    allow_self: bool
+    properties: dict[str, Property]
     conditions: tuple[ConditionalRule, ...] = ()
     descriptions: dict[str, str | None] = field(default_factory=dict)
 
@@ -114,8 +123,8 @@ def relationships(nodes: dict[str, dict[str, Any]]) -> Iterator[Relationship]:
                 left, right = rule.cardinality
                 if right != per_source:
                     raise ValueError(f"{name}: rules must agree on the total number of targets per source")
-                if rule.properties != first.properties or rule.allow_self != first.allow_self:
-                    raise ValueError(f"{name}: rules must agree on properties and allow_self")
+                if rule.properties != first.properties:
+                    raise ValueError(f"{name}: rules must agree on properties")
                 for target in rule.target:
                     if target not in nodes:
                         raise ValueError(f"{name}: unknown target {target}")
@@ -135,7 +144,6 @@ def relationships(nodes: dict[str, dict[str, Any]]) -> Iterator[Relationship]:
                 per_source,
                 per_target,
                 first.properties,
-                first.allow_self,
                 conditions,
                 descriptions=descriptions,
             )
@@ -144,23 +152,20 @@ def relationships(nodes: dict[str, dict[str, Any]]) -> Iterator[Relationship]:
 RELATIONSHIPS = tuple(relationships(NODES))
 
 
-def property_flag(field: str, spec: dict[str, Any], flag: str) -> bool:
-    value = spec.get(flag, False)
-    if not isinstance(value, bool):
-        raise TypeError(f"{field}: {flag} must be a boolean")
-    return value
+def node_properties(nodes: dict[str, dict[str, Any]]) -> dict[str, dict[str, NodeProperty]]:
+    properties = {label: node.get("properties", {}) for label, node in nodes.items()}
+    return TypeAdapter(dict[str, dict[str, NodeProperty]]).validate_python(properties, strict=True)
 
 
 def _property_schema(nodes: dict[str, dict[str, Any]]) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]]]:
     unique, indexes = {}, {}
-    for label, node in nodes.items():
-        for prop, spec in node.get("properties", {}).items():
-            for flag, suffix, group in (("unique", "_unique", unique), ("indexed", "", indexes)):
-                if property_flag(f"{label}.{prop}", spec, flag) and (flag == "unique" or not spec.get("unique")):
-                    name = f"{to_snake(label)}_{prop}{suffix}"
-                    if name in unique or name in indexes:
-                        raise ValueError(f"Duplicate index or constraint name: {name}")
-                    group[name] = (label, prop)
+    for label, properties in node_properties(nodes).items():
+        for prop, spec in properties.items():
+            if spec.unique or spec.indexed:
+                name = f"{to_snake(label)}_{prop}" + ("_unique" if spec.unique else "")
+                if name in unique or name in indexes:
+                    raise ValueError(f"Duplicate index or constraint name: {name}")
+                (unique if spec.unique else indexes)[name] = (label, prop)
     return unique, indexes
 
 
