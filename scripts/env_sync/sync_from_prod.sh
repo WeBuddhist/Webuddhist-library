@@ -23,7 +23,7 @@
 # Optional:
 #   APP_DIR (/opt/openpecha-backend), SERVICE_NAME (openpecha-api), NEO4J_CONTAINER (neo4j),
 #   PROD_NEO4J_DATA_PATH (/var/lib/docker/volumes/neo4j_data/_data),
-#   S3_SYNC_PREFIXES ("base_texts recordings"), KEEP_SNAPSHOT (false)
+#   S3_SYNC_PREFIXES ("base_texts recordings objects"), KEEP_SNAPSHOT (false)
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -31,7 +31,7 @@ APP_DIR=${APP_DIR:-/opt/openpecha-backend}
 SERVICE_NAME=${SERVICE_NAME:-openpecha-api}
 NEO4J_CONTAINER=${NEO4J_CONTAINER:-neo4j}
 PROD_NEO4J_DATA_PATH=${PROD_NEO4J_DATA_PATH:-/var/lib/docker/volumes/neo4j_data/_data}
-S3_SYNC_PREFIXES=${S3_SYNC_PREFIXES:-base_texts recordings}
+S3_SYNC_PREFIXES=${S3_SYNC_PREFIXES:-base_texts recordings objects}
 KEEP_SNAPSHOT=${KEEP_SNAPSHOT:-false}
 export AWS_DEFAULT_REGION=$AWS_REGION AWS_PAGER=""
 
