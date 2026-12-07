@@ -4,9 +4,11 @@
 class OpenPechaError(Exception):
     status_code = 500
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, errors: list[dict[str, str]] | None = None) -> None:
+        """`errors` lists each problem as {"detail": ..., "pointer": ...}, as in an RFC 9457 problem document."""
         super().__init__(message)
         self.message = message
+        self.errors = errors
 
 
 class DataNotFoundError(OpenPechaError):

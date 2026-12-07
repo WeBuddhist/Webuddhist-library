@@ -54,6 +54,14 @@ AUDITS: dict[str, LiteralString] = {
            OR any(i IN range(1, size(segments) - 1) WHERE segments[i - 1].end <> segments[i].start)
         RETURN coalesce(segmentation.id, elementId(segmentation)) AS violating_id
     """,
+    # Subtitle references add ':<n>' to their source segment's reference, so a critical edition's source
+    # reference cannot contain ':'. Only critical editions have subtitles.
+    "source_reference_separator": """
+        MATCH (:EditionType {name: 'critical'})<-[:HAS_TYPE]-(:Edition)-[:HAS_SEGMENTATION]->(segmentation:Segmentation)
+              <-[:SEGMENT_OF]-(segment:Segment)
+        WHERE coalesce(segmentation.type, 'source') = 'source' AND segment.reference CONTAINS ':'
+        RETURN coalesce(segment.id, elementId(segment)) AS violating_id
+    """,
     "empty_pagination": """
         MATCH (n:Page)
         WHERE NOT EXISTS { (s:Span)-[:SPAN_OF]->(n) WHERE s.start < s.end }

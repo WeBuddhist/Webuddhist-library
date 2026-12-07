@@ -447,11 +447,70 @@ class TestSegmentationTypes(TestAnnotationsEndpoints):
         await segmentation_database.add(test_database, edition_id, SegmentationInput.model_validate(SOURCE_SEGMENTS))
         url = f"/v2/editions/{edition_id}/segmentation"
         params = {"type": segmentation_type}
+        segments = SUBTITLE_SEGMENTS if segmentation_type == "subtitle" else SOURCE_SEGMENTS
         if segmentation_type == "subtitle":
-            assert (await client.post(url, params=params, json=SUBTITLE_SEGMENTS)).status_code == 201
-        response = await client.post(url, params=params, json=SUBTITLE_SEGMENTS)
+            assert (await client.post(url, params=params, json=segments)).status_code == 201
+        response = await client.post(url, params=params, json=segments)
         assert response.status_code == 409
         assert f"already has a {segmentation_type} segmentation" in response.json()["detail"]
+
+    async def test_subtitles_must_cut_the_source_segments(self, client, test_database, test_person_data):
+        edition_id = await self._edition(test_database, test_person_data)
+        url = f"/v2/editions/{edition_id}/segmentation"
+        await client.post(url, json=SOURCE_SEGMENTS)
+        subtitles = {"segments": [
+            {"reference": "1-1:1", "lines": [{"start": 0, "end": 2}]},
+            {"reference": "1-1:3", "lines": [{"start": 2, "end": 7}]},
+            {"reference": "1-2:1", "lines": [{"start": 7, "end": 10}]},
+        ]}
+        response = await client.post(url, params={"type": "subtitle"}, json=subtitles)
+        assert response.status_code == 422
+        body = response.json()
+        assert body["detail"] == "Subtitle segments do not match the source segmentation: [2,7) does not lie inside a single source segment"
+        assert body["errors"] == [
+            {"detail": "[2,7) does not lie inside a single source segment", "pointer": "#/body/segments/1"},
+        ]
+        assert (await client.get(url, params={"type": "subtitle"})).status_code == 404
+
+    async def test_at_most_a_hundred_problems_are_listed(self, client, test_database, test_person_data):
+        edition_id = await self._edition(test_database, test_person_data, content="x" * 300)
+        url = f"/v2/editions/{edition_id}/segmentation"
+        await client.post(url, json={"segments": [{"reference": "1", "lines": [{"start": 0, "end": 300}]}]})
+        subtitles = {"segments": [
+            {"reference": f"2:{i + 1}", "lines": [{"start": 2 * i, "end": 2 * i + 2}]} for i in range(150)
+        ]}
+        response = await client.post(url, params={"type": "subtitle"}, json=subtitles)
+        assert response.status_code == 422
+        errors = response.json()["errors"]
+        assert len(errors) == 101
+        assert errors[0] == {"detail": "Reference must be '1:1', found '2:1'", "pointer": "#/body/segments/0"}
+        assert errors[-1] == {"detail": "50 more problems not listed", "pointer": "#/body"}
+
+    async def test_subtitles_need_referenced_source_segments(self, client, test_database, test_person_data):
+        edition_id = await self._edition(test_database, test_person_data)
+        url = f"/v2/editions/{edition_id}/segmentation"
+        await client.post(url, json={"segments": [{"lines": [{"start": 0, "end": 10}]}]})
+        response = await client.post(
+            url, params={"type": "subtitle"}, json={"segments": [{"reference": "1:1", "lines": [{"start": 0, "end": 10}]}]}
+        )
+        assert response.status_code == 422
+        assert response.json()["errors"] == [
+            {"detail": "The source segment at [0,10) it lies in has no reference", "pointer": "#/body/segments/0"}
+        ]
+
+    async def test_source_references_cannot_contain_the_separator(self, client, test_database, test_person_data):
+        edition_id = await self._edition(test_database, test_person_data)
+        response = await client.post(f"/v2/editions/{edition_id}/segmentation", json=SUBTITLE_SEGMENTS)
+        assert response.status_code == 422
+        assert [error["pointer"] for error in response.json()["errors"]] == [
+            "#/body/segments/0", "#/body/segments/1", "#/body/segments/2"
+        ]
+        assert "Source reference '1-1:1' cannot contain ':'" in response.json()["detail"]
+
+    async def test_other_editions_may_use_the_separator_in_references(self, client, test_database, test_person_data):
+        edition_id = await self._edition(test_database, test_person_data, edition_type=EditionType.DIPLOMATIC)
+        response = await client.post(f"/v2/editions/{edition_id}/segmentation", json=SUBTITLE_SEGMENTS)
+        assert response.status_code == 201
 
     async def test_source_stays_while_a_subtitle_depends_on_it(self, client, test_database, test_person_data):
         edition_id = await self._edition(test_database, test_person_data)

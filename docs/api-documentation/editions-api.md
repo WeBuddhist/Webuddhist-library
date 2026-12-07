@@ -271,6 +271,7 @@ Important validation rules:
 - Span offsets in both pagination and segmentation must not extend past the end of `content`.
 - Diplomatic editions require `metadata.bdrc` and `pagination`; they may also include `segmentation` in the same request.
 - Critical editions must not include `metadata.bdrc`; they require `segmentation` and must not include `pagination`.
+- A critical edition's segment references cannot contain `:`, which its subtitle references use as a separator. Each such reference returns `422` with an entry in `errors` pointing at `#/body/segmentation/segments/{index}`.
 - `alt_incipit_titles` can only be set when `incipit_title` is set.
 - Every span must satisfy `0 <= start <= end`; see [span layout rules](#span-layout-rules).
 

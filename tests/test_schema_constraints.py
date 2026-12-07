@@ -72,6 +72,17 @@ async def test_migration_exempts_only_recording_fields_and_links_it_repairs(test
         await tx.rollback()
 
 
+async def test_migration_audits_separators_in_source_references(test_database):
+    db = test_database
+    _, _, _, edition_id = await create_test_edition(db)
+    segment, = await db.query("""
+        MATCH (:Edition {id: $id})-[:HAS_SEGMENTATION]->()<-[:SEGMENT_OF]-(s:Segment)
+        SET s.reference = '1:a'
+        RETURN s.id AS id
+    """, id=edition_id, write=True)
+    assert await migrations.audit_schema(db._driver, db._database) == {"source_reference_separator": [segment["id"]]}
+
+
 async def test_migration_marks_untyped_segmentations_as_source(test_database):
     db = test_database
     _, _, _, edition_id = await create_test_edition(db)

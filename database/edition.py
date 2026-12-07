@@ -243,7 +243,7 @@ async def create(
     if excerpt_of is not None:
         await excerpt.add(tx, created_edition_id, text_id, excerpt_of)
     if segmentation is not None:
-        await segmentation_database.add(tx, created_edition_id, segmentation)
+        await segmentation_database.add(tx, created_edition_id, segmentation, pointer="#/body/segmentation")
     if pagination is not None:
         await pagination_database.add(tx, created_edition_id, pagination)
     return created_edition_id

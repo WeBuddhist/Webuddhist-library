@@ -64,7 +64,7 @@ def add_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(OpenPechaError)
     async def openpecha_exception_handler(_request: Request, exc: OpenPechaError) -> JSONResponse:
-        return problem(exc.status_code, exc.message)
+        return problem(exc.status_code, exc.message, exc.errors)
 
     @app.exception_handler(Neo4jClientError)
     async def neo4j_client_error_handler(_request: Request, exc: Neo4jClientError) -> JSONResponse:

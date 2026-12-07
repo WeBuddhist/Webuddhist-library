@@ -80,7 +80,15 @@ async def _patch(client, edition_id: str, operation: dict):
 
 async def test_excerpt_reads_only_the_source_segmentation(client, test_database):
     _, source, _, edition = await _part(client, test_database)
-    subtitles = {"segments": [{"lines": [_span(start, end)]} for start, end in [(0, 7), (7, 10), (10, 16)]]}
+    await test_database.query("""
+        MATCH (:Edition {id: $id})-[:HAS_SEGMENTATION]->()<-[:SEGMENT_OF]-(s:Segment)<-[:SPAN_OF]-(line:Span)
+        WITH s, min(line.start) AS start ORDER BY start
+        WITH collect(s) AS segments
+        UNWIND range(0, size(segments) - 1) AS i
+        WITH segments[i] AS s, i SET s.reference = toString(i + 1)
+    """, id=source, write=True)
+    cuts = [("1:1", 0, 5), ("2:1", 5, 7), ("2:2", 7, 10), ("3:1", 10, 16)]
+    subtitles = {"segments": [{"reference": ref, "lines": [_span(start, end)]} for ref, start, end in cuts]}
     response = await client.post(f"/v2/editions/{source}/segmentation", params={"type": "subtitle"}, json=subtitles)
     assert response.status_code == 201, response.text
 

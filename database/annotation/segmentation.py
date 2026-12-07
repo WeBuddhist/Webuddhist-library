@@ -7,13 +7,15 @@ from database.cypher import segment_lines
 from database.database import Database
 from database.excerpt import read_edition
 from database.repository import create_id, fetch_all, fetch_one, writing
-from errors import DataConflictError, DataNotFoundError
+from errors import DataConflictError, DataNotFoundError, DataValidationError
 from identifier import generate_id
 from models.annotation import SegmentationInput, SegmentationOutput, SegmentOutput
 from models.enums import SegmentationType
 
+from .subtitle import MAX_REPORTED, SourceSegment, SubtitleError, source_reference_errors, subtitle_errors
+
 if TYPE_CHECKING:
-    from neo4j import AsyncManagedTransaction
+    from neo4j import AsyncManagedTransaction, AsyncResult
 
     from database.excerpt import ExcerptMap
 
@@ -80,6 +82,13 @@ FINISH
 EXISTS_QUERY: LiteralString = """
 RETURN EXISTS { (:Edition {id: $edition_id})-[:HAS_SEGMENTATION]->(:Segmentation {type: $type}) } AS found
 """
+SOURCE_BOUNDS_QUERY: LiteralString = """
+MATCH (:Edition {id: $edition_id})-[:HAS_SEGMENTATION]->(:Segmentation {type: 'source'})
+      <-[:SEGMENT_OF]-(segment:Segment)<-[:SPAN_OF]-(line:Span)
+WITH segment, min(line.start) AS start, max(line.end) AS end
+RETURN segment.id AS id, segment.reference AS reference, start, end
+ORDER BY start, end, id
+"""
 IS_CRITICAL_QUERY: LiteralString = """
 RETURN EXISTS { (:Edition {id: $edition_id})-[:HAS_TYPE]->(:EditionType {name: 'critical'}) } AS found
 """
@@ -90,13 +99,28 @@ RETURN DISTINCT edition.id AS id
 """
 
 
-async def _found(tx: AsyncManagedTransaction, query: LiteralString, params: dict[str, str]) -> bool:
-    result = await tx.run(query, params)
+async def _found(result: AsyncResult) -> bool:
     return (await result.single(strict=True))["found"]
 
 
+async def _is_critical(tx: AsyncManagedTransaction, edition_id: str) -> bool:
+    return await _found(await tx.run(IS_CRITICAL_QUERY, edition_id=edition_id))
+
+
 async def _exists(tx: AsyncManagedTransaction, edition_id: str, segmentation_type: SegmentationType) -> bool:
-    return await _found(tx, EXISTS_QUERY, {"edition_id": edition_id, "type": segmentation_type})
+    return await _found(await tx.run(EXISTS_QUERY, edition_id=edition_id, type=segmentation_type))
+
+
+def _reject(message: str, errors: list[SubtitleError], pointer: str) -> None:
+    if not errors:
+        return
+    reported = [
+        {"detail": error.detail, "pointer": pointer if error.index is None else f"{pointer}/segments/{error.index}"}
+        for error in errors[:MAX_REPORTED]
+    ]
+    if len(errors) > MAX_REPORTED:
+        reported.append({"detail": f"{len(errors) - MAX_REPORTED} more problems not listed", "pointer": pointer})
+    raise DataValidationError(f"{message}: {errors[0].detail}", reported)
 
 
 @writing
@@ -105,12 +129,19 @@ async def add(
     edition_id: str,
     segmentation: SegmentationInput,
     segmentation_type: SegmentationType = SegmentationType.SOURCE,
+    *,
+    pointer: str = "#/body",
 ) -> str:
-    """Only a critical edition has a subtitle segmentation, and only once its source segmentation exists."""
+    """Only a critical edition has a subtitle segmentation, and only once its source segmentation exists.
+
+    Subtitle segments must cut the source segments as `subtitle.subtitle_errors` describes, and a critical
+    edition's source references cannot contain the separator. `pointer` locates the segmentation in the request
+    for reported problems.
+    """
     state = await touch_edition(tx, edition_id)
     state.validate_span(segmentation.max_end)
     if segmentation_type is SegmentationType.SUBTITLE:
-        if not await _found(tx, IS_CRITICAL_QUERY, {"edition_id": edition_id}):
+        if not await _is_critical(tx, edition_id):
             raise DataConflictError(
                 f"Edition with ID '{edition_id}' is not a critical edition; only critical editions have a subtitle "
                 "segmentation"
@@ -119,6 +150,15 @@ async def add(
             raise DataConflictError(
                 f"Edition with ID '{edition_id}' needs a source segmentation before a subtitle segmentation"
             )
+        result = await tx.run(SOURCE_BOUNDS_QUERY, edition_id=edition_id)
+        sources = [SourceSegment(**record) async for record in result]
+        _reject(
+            "Subtitle segments do not match the source segmentation",
+            subtitle_errors(sources, segmentation.segments),
+            pointer,
+        )
+    elif await _is_critical(tx, edition_id):
+        _reject("Invalid source references", source_reference_errors(segmentation.segments), pointer)
     segmentation_id = generate_id()
     segments_data = [seg.model_dump(mode="json") | {"id": generate_id()} for seg in segmentation.segments]
     metadata = [{"id": generate_id(), "name": segmentation.metadata.name}] if segmentation.metadata else []

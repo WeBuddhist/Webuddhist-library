@@ -410,6 +410,22 @@ class TestCreateEdition(TestEditionsEndpoints):
         metadata_response = await client.get(f"/v2/editions/{edition_id}")
         assert metadata_response.json()["type"] == "critical"
 
+    async def test_create_edition_rejects_separator_in_source_references(self, client, test_database, test_person_data):
+        person_id = await self._create_test_person(test_database, test_person_data)
+        text_id = await self._create_test_text(test_database, person_id)
+        edition_data = {
+            "content": "Critical edition content",
+            "metadata": {"type": "critical", "source": "Test Source"},
+            "segmentation": {"segments": [{"reference": "1:1", "lines": [{"start": 0, "end": 24}]}]},
+        }
+
+        response = await client.post(f"/v2/texts/{text_id}/editions", json=edition_data)
+
+        assert response.status_code == 422
+        assert response.json()["errors"] == [
+            {"detail": "Source reference '1:1' cannot contain ':'", "pointer": "#/body/segmentation/segments/0"}
+        ]
+
     async def test_create_second_critical_edition_fails(self, client, test_database, test_person_data):
         """Test that only one critical edition is allowed per text"""
         person_id = await self._create_test_person(test_database, test_person_data)

@@ -29,7 +29,7 @@ Every error response is an [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) pr
 - `status` repeats the HTTP status code.
 - `detail` is the human-readable message for this occurrence.
 
-Validation failures (422) add `errors`, one entry per failed field. `detail` repeats the first entry's message.
+Validation failures (422) add `errors`, one entry per failed field. For request input, `detail` repeats the first entry's message. An `OpenPechaError` can also list problems in `errors`; its `detail` is then a summary that ends with the first problem, as when a subtitle segmentation does not match the source segmentation.
 
 ```json
 {
@@ -45,7 +45,7 @@ For request input, `pointer` starts with where the value came from (`#/body/...`
 
 | Source | Status |
 |--------|--------|
-| `OpenPechaError` subclasses | The class's `status_code` |
+| `OpenPechaError` subclasses | The class's `status_code`, with `errors` when the exception lists problems |
 | Invalid request input, or a Pydantic `ValidationError` | 422, with `errors` |
 | Neo4j trigger failures / constraint violations / other client errors | 422 / 409 / 400 |
 | OpenSearch errors | 503 |
@@ -56,7 +56,7 @@ For request input, `pointer` starts with where the value came from (`#/body/...`
 
 ## Exception classes
 
-All API errors raised by the OpenPecha backend inherit from `OpenPechaError`, which carries a `message` and a class-level `status_code` (default 500). Subclasses override `status_code` only.
+All API errors raised by the OpenPecha backend inherit from `OpenPechaError`, which carries a `message`, an optional `errors` list of `{detail, pointer}` entries, and a class-level `status_code` (default 500). Subclasses override `status_code` only.
 
 | Class | status_code | Typical use |
 |-------|-------------|-------------|

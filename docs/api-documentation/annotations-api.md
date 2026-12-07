@@ -69,6 +69,37 @@ Segments and their lines must be ordered and contiguous: each span's end must eq
 
 Add `?type=subtitle` to create the subtitle segmentation; without it the request creates the `source` segmentation. Creating a second segmentation of the same type returns `409 Conflict`, as does creating a subtitle segmentation on an edition that is not critical, or before the edition has a source segmentation.
 
+A critical edition's `source` references cannot contain `:`, because its subtitle references use it as a separator. Other editions have no subtitles, so their references may contain `:`.
+
+Subtitle segments cut the source segments into pieces, and each piece is named after the source segment it lies in:
+
+| Source | Subtitles |
+|---|---|
+| `1-1` | `1-1:1`, `1-1:2` |
+| `1-2` | `1-2:1`, `1-2:2`, `1-2:3` |
+| `1-3` (not split) | `1-3:1` |
+
+A subtitle segmentation is rejected with `422` unless all of the following hold:
+
+- every subtitle segment covers at least one character and lies inside a single source segment;
+- that source segment has a `reference`, and the subtitle segment's `reference` is that reference, `:`, and the piece number;
+- piece numbers start at `1` and increase by one in text order within each source segment;
+- the pieces of each source segment cover it exactly, so the subtitles cover the same text as the source segmentation.
+
+The response lists every problem in `errors`, each with a `detail` and a `pointer`: `#/body/segments/{index}` for one subtitle segment, or `#/body` for a source segment that is not fully covered. A subtitle segment that crosses source boundaries is reported once, without also reporting the source segments it overlaps. At most 100 problems are listed; when there are more, a last entry says how many were left out.
+
+```json
+{
+  "title": "Unprocessable Content",
+  "status": 422,
+  "detail": "Subtitle segments do not match the source segmentation: [2,7) does not lie inside a single source segment",
+  "errors": [
+    {"detail": "[2,7) does not lie inside a single source segment", "pointer": "#/body/segments/1"},
+    {"detail": "Subtitle segments do not cover all of source segment '1-1'", "pointer": "#/body"}
+  ]
+}
+```
+
 ### Edition Pair Alignment
 
 Alignment is no longer an annotation type. Use the edition-pair alignment endpoints to create direct `ALIGNED_TO` relationships between existing segments:
