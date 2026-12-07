@@ -30,14 +30,13 @@ from models.content_operation import ContentOperation
 from models.edition import EditionOutput
 from models.enums import NoteType, SegmentationType
 from models.recording import RecordingOutput
-from models.requests import SEGMENTATION_TYPE_DESCRIPTION, SegmentationSegmentsParams
+from models.requests import SegmentationSegmentsParams
 from models.responses import IdResponse, PaginatedResponse, PresignedUrlResponse
-from routers.params import EditionId
+from routers.params import EditionId, SegmentationTypeQuery
 from search.updates import SearchUpdatesDep
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v2/editions", tags=["Editions"])
-TypeQuery = Annotated[SegmentationType, Query(alias="type", description=SEGMENTATION_TYPE_DESCRIPTION)]
 
 
 @router.get("/{edition_id}", summary="Get edition metadata", description="Retrieve metadata for a specific edition.")
@@ -75,7 +74,7 @@ async def get_content_url(edition_id: EditionId, db: DatabaseDep, storage: Stora
     response_model_exclude_none=True,
 )
 async def get_segmentation_annotation(
-    edition_id: EditionId, db: DatabaseDep, segmentation_type: TypeQuery = SegmentationType.SOURCE
+    edition_id: EditionId, db: DatabaseDep, segmentation_type: SegmentationTypeQuery = SegmentationType.SOURCE
 ) -> SegmentationOutput:
     return await segmentation.get_by_edition(db, edition_id, segmentation_type)
 
@@ -94,7 +93,7 @@ async def post_segmentation_annotation(
     edition_id: EditionId,
     data: SegmentationInput,
     db: DatabaseDep,
-    segmentation_type: TypeQuery = SegmentationType.SOURCE,
+    segmentation_type: SegmentationTypeQuery = SegmentationType.SOURCE,
 ) -> IdResponse:
     annotation_id = await segmentation.add(db, edition_id, data, segmentation_type)
     if segmentation_type is SegmentationType.SOURCE:
@@ -130,7 +129,7 @@ async def delete_segmentation_annotation(
     search: SearchUpdatesDep,
     edition_id: EditionId,
     db: DatabaseDep,
-    segmentation_type: TypeQuery = SegmentationType.SOURCE,
+    segmentation_type: SegmentationTypeQuery = SegmentationType.SOURCE,
 ) -> None:
     await segmentation.delete_by_edition(db, edition_id, segmentation_type)
     if segmentation_type is SegmentationType.SOURCE:
@@ -142,8 +141,10 @@ async def delete_segmentation_annotation(
     summary="Get edition alignments",
     description="Retrieve directional alignment contexts that include this edition.",
 )
-async def get_alignment_annotations(edition_id: EditionId, db: DatabaseDep) -> list[EditionAlignmentOutput]:
-    return await alignment.get_all_for_edition(db, edition_id)
+async def get_alignment_annotations(
+    edition_id: EditionId, db: DatabaseDep, segmentation_type: SegmentationTypeQuery = SegmentationType.SOURCE
+) -> list[EditionAlignmentOutput]:
+    return await alignment.get_all_for_edition(db, edition_id, segmentation_type)
 
 
 @router.get(

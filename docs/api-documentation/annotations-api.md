@@ -113,6 +113,8 @@ DELETE /v2/editions/{source_edition_id}/alignments/{target_edition_id}
 
 `PUT` validates every submitted reference first, then replaces all alignments from source edition segments to target edition segments and returns `204 No Content`. If any reference is missing, the whole request fails and existing alignments are unchanged.
 
+Every alignment endpoint takes `type` (`source` or `subtitle`, default `source`). Source segments align only with source segments and subtitle segments only with subtitle segments, so the two alignments of an edition pair are separate: replacing or deleting one leaves the other unchanged, and each `GET` returns only alignments of the requested type. References are looked up in the requested segmentation of each edition, so `1-3:2` names a subtitle segment and `1-3` a source segment. Subtitle alignments are stored as uploaded; they are not checked against the source alignment.
+
 ```json
 {
   "alignments": [
@@ -126,7 +128,7 @@ DELETE /v2/editions/{source_edition_id}/alignments/{target_edition_id}
 
 If one source segment aligns to multiple target segments, repeat the `source_segment_reference` in multiple rows.
 
-`GET /v2/editions/{edition_id}/alignments` returns directional aligned/target edition and text IDs for every direct alignment involving the edition.
+`GET /v2/editions/{edition_id}/alignments` returns directional aligned/target edition and text IDs for every direct alignment of the requested `type` involving the edition.
 
 ### Create Pagination
 
@@ -349,7 +351,7 @@ Segments response:
 
 Deleting a segmentation returns `204 No Content`. Any `ALIGNED_TO` relationships attached to its segments are removed with the segments. The `source` segmentation cannot be deleted while the edition has a `subtitle` segmentation: delete the subtitle segmentation first, otherwise the request returns `409 Conflict`.
 
-Alignments, related segments and content search currently use only `source` segmentations.
+Alignments take `type` and pair segments of that type only. Related segments follow the segmentation type of the segment they start from. Content search uses only `source` segmentations.
 
 ### Alignment
 
@@ -363,6 +365,7 @@ Query:
 |-------|------|----------|---------|
 | `limit` | integer, 1-500 | No | 500 |
 | `offset` | integer, >= 0 | No | 0 |
+| `type` | `source` or `subtitle` | No | `source` |
 
 Segments response:
 
@@ -396,7 +399,7 @@ Segments response:
 }
 ```
 
-`DELETE /v2/editions/{source_edition_id}/alignments/{target_edition_id}` deletes the direct relationships only; it does not delete segmentations or segments.
+`DELETE /v2/editions/{source_edition_id}/alignments/{target_edition_id}` deletes the direct relationships of the requested `type` only; it does not delete segmentations or segments.
 
 ### Pagination
 

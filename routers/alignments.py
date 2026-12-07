@@ -6,8 +6,10 @@ from fastapi import APIRouter, Path, Query, status
 from database import alignment
 from dependencies import DatabaseDep, OptionalAppHeader
 from models.alignment import EditionAlignmentInput, EditionAlignmentPairOutput
-from models.requests import AnnotationSegmentsPaginationParams
+from models.enums import SegmentationType
+from models.requests import SegmentationSegmentsParams
 from models.responses import PaginatedResponse
+from routers.params import SegmentationTypeQuery
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v2/editions", tags=["Alignments"])
@@ -24,8 +26,9 @@ async def replace_edition_pair_alignments(
     target_edition_id: Annotated[str, Path(description="The target edition ID")],
     data: EditionAlignmentInput,
     db: DatabaseDep,
+    segmentation_type: SegmentationTypeQuery = SegmentationType.SOURCE,
 ) -> None:
-    await alignment.replace(db, source_edition_id, target_edition_id, data)
+    await alignment.replace(db, source_edition_id, target_edition_id, data, segmentation_type)
 
 
 @router.get(
@@ -37,7 +40,7 @@ async def replace_edition_pair_alignments(
 async def get_edition_pair_alignments(
     source_edition_id: Annotated[str, Path(description="The source edition ID")],
     target_edition_id: Annotated[str, Path(description="The target edition ID")],
-    params: Annotated[AnnotationSegmentsPaginationParams, Query()],
+    params: Annotated[SegmentationSegmentsParams, Query()],
     db: DatabaseDep,
     x_application: OptionalAppHeader = None,
 ) -> PaginatedResponse[EditionAlignmentPairOutput]:
@@ -48,6 +51,7 @@ async def get_edition_pair_alignments(
         offset=params.offset,
         limit=params.limit + 1,
         application=x_application,
+        segmentation_type=params.type,
     )
     return PaginatedResponse.from_items(alignments, offset=params.offset, limit=params.limit)
 
@@ -62,5 +66,6 @@ async def delete_edition_pair_alignments(
     source_edition_id: Annotated[str, Path(description="The source edition ID")],
     target_edition_id: Annotated[str, Path(description="The target edition ID")],
     db: DatabaseDep,
+    segmentation_type: SegmentationTypeQuery = SegmentationType.SOURCE,
 ) -> None:
-    await alignment.delete(db, source_edition_id, target_edition_id)
+    await alignment.delete(db, source_edition_id, target_edition_id, segmentation_type)

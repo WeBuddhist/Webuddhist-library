@@ -417,7 +417,9 @@ DELETE /v2/editions/{source_edition_id}/alignments/{target_edition_id}
 
 Alignments are no longer annotation resources. They are direct `ALIGNED_TO` relationships between existing source and target edition segments.
 
-`GET /v2/editions/{edition_id}/alignments` returns directional contexts that include the requested edition:
+Every alignment endpoint takes `type` (`source` or `subtitle`, default `source`). Source segments align only with source segments and subtitle segments only with subtitle segments, so the two alignments of an edition pair are separate: replacing or deleting one leaves the other unchanged, and each `GET` returns only alignments of the requested type. References are looked up in the requested segmentation of each edition, so `1-3:2` names a subtitle segment and `1-3` a source segment. Subtitle alignments are stored as uploaded; they are not checked against the source alignment.
+
+`GET /v2/editions/{edition_id}/alignments` returns directional contexts of the requested `type` that include the requested edition:
 
 ```json
 [
