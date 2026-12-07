@@ -7,7 +7,7 @@ from typing import Self
 from pydantic import ConfigDict, Field, model_validator
 
 from .base import LocalizedString, NonEmptyStr, OpenPechaModel
-from .enums import BibliographyType, SegmentType
+from .enums import BibliographyType, SegmentationType, SegmentType
 
 
 class Span(OpenPechaModel):
@@ -115,6 +115,7 @@ class SegmentationOutput(OpenPechaModel):
     id: NonEmptyStr
     edition_id: NonEmptyStr
     text_id: NonEmptyStr
+    type: SegmentationType
     metadata: AnnotationMetadata | None = None
 
 

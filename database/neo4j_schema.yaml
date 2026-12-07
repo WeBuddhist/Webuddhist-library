@@ -250,14 +250,34 @@ nodes:
           description: "An edition can name at most one source."
       HAS_SEGMENTATION:
         - target: Segmentation
-          cardinality: "1 -> 0..1"
-          description: >-
-            An edition can have at most one segmentation. Each segmentation must belong to
-            exactly one edition.
+          cardinality: "1 -> 0..*"
+          description: "Each segmentation must belong to exactly one edition."
         - target: Segmentation
           when: {source: *excerpt_edition}
           cardinality: 0
           description: "An excerpt edition cannot have its own segmentation."
+        - target: Segmentation
+          when: {target: {properties: {type: source}}}
+          cardinality: "0..* -> 0..1"
+          description: "An edition can have at most one source segmentation."
+        - target: Segmentation
+          when: {target: {properties: {type: subtitle}}}
+          cardinality: "0..* -> 0..1"
+          description: "An edition can have at most one subtitle segmentation."
+        - target: Segmentation
+          when:
+            source: {has_outgoing: {HAS_SEGMENTATION: {target: {properties: {type: subtitle}}}}}
+            target: {properties: {type: source}}
+          cardinality: "0..* -> 1..*"
+          description: "An edition with a subtitle segmentation must also have a source segmentation."
+        - target: Segmentation
+          when:
+            source:
+              has_outgoing:
+                HAS_TYPE: {target: {properties: {name: [diplomatic, collated, excerpt]}}}
+            target: {properties: {type: subtitle}}
+          cardinality: 0
+          description: "Only a critical edition can have a subtitle segmentation."
       EXCERPT_OF:
         - target: Edition
           cardinality: "0..* -> 0..1"
@@ -349,6 +369,7 @@ nodes:
   Segmentation:
     properties:
       id: *required_unique_string
+      type: *required_string
     relationships:
       HAS_METADATA:
         - <<: *metadata_bound

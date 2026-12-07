@@ -6,6 +6,7 @@ from database.cypher import application_tag_ids, has_language, segment_lines
 from database.repository import fetch_all, fetch_one, fetch_record, reading
 from errors import DataConflictError
 from models.annotation import SegmentWithContextOutput, Span
+from models.enums import SegmentationType
 from models.requests import RelatedSegmentsFilter
 
 if TYPE_CHECKING:
@@ -25,7 +26,7 @@ RETURN seg.id AS id, segmentation.id AS segmentation_id,
 """
 FIND_BY_SPANS_QUERY: LiteralString = """
 MATCH (:Edition {id: $edition_id})
-    -[:HAS_SEGMENTATION]->(:Segmentation)
+    -[:HAS_SEGMENTATION]->(:Segmentation {type: $type})
     <-[:SEGMENT_OF]-(seg:Segment)
     <-[:SPAN_OF]-(span:Span)
 WHERE ANY(sp IN $spans WHERE
@@ -82,8 +83,13 @@ async def get(tx: AsyncManagedTransaction, segment_id: str, application: str | N
     )
 
 
-async def _find_by_spans(tx: AsyncManagedTransaction, edition_id: str, spans: list[tuple[int, int]]) -> list[str]:
-    result = await tx.run(FIND_BY_SPANS_QUERY, edition_id=edition_id, spans=spans)
+async def _find_by_spans(
+    tx: AsyncManagedTransaction,
+    edition_id: str,
+    spans: list[tuple[int, int]],
+    segmentation_type: SegmentationType = SegmentationType.SOURCE,
+) -> list[str]:
+    result = await tx.run(FIND_BY_SPANS_QUERY, edition_id=edition_id, spans=spans, type=segmentation_type)
     return await result.value("segment_id")
 
 
@@ -133,9 +139,9 @@ async def _resolve_segment_page(
 
 MAX_DEPTH = 5
 _SEGMENT_EDITION_EXTENT_QUERY: LiteralString = """
-MATCH (seg:Segment {id: $segment_id})-[:SEGMENT_OF]->(:Segmentation)<-[:HAS_SEGMENTATION]-(e:Edition)
+MATCH (seg:Segment {id: $segment_id})-[:SEGMENT_OF]->(segmentation:Segmentation)<-[:HAS_SEGMENTATION]-(e:Edition)
 OPTIONAL MATCH (seg)<-[:SPAN_OF]-(s:Span)
-RETURN e.id AS edition_id, min(s.start) AS start, max(s.end) AS end
+RETURN e.id AS edition_id, segmentation.type AS type, min(s.start) AS start, max(s.end) AS end
 """
 
 
@@ -148,8 +154,12 @@ async def get_related_by_spans(
     offset: int = 0,
     limit: int = 20,
     filters: RelatedSegmentsFilter | None = None,
+    segmentation_type: SegmentationType = SegmentationType.SOURCE,
 ) -> list[SegmentWithContextOutput]:
-    """Traverse direct segment alignments from an edition+spans and return paged segments."""
+    """Traverse direct segment alignments from an edition+spans and return paged segments.
+
+    The spans select segments of one segmentation type, so source and subtitle segments are never mixed.
+    """
     filters = filters or RelatedSegmentsFilter()
     revisions: dict[str, int] = {}
 
@@ -160,7 +170,7 @@ async def get_related_by_spans(
                 raise DataConflictError("Alignment changed while reading; retry the request")
 
     language_code = await language.validated_language_code(tx, filters.language)
-    frontier = await _find_by_spans(tx, edition_id, spans)
+    frontier = await _find_by_spans(tx, edition_id, spans, segmentation_type)
     if not frontier:
         return []
     related_segment_ids: set[str] = set()
@@ -215,7 +225,14 @@ async def get_related(
 
     async def read(read_tx: AsyncManagedTransaction) -> list[SegmentWithContextOutput]:
         return await get_related_by_spans(
-            read_tx, edition_id, spans, application=application, offset=offset, limit=limit, filters=filters
+            read_tx,
+            edition_id,
+            spans,
+            application=application,
+            offset=offset,
+            limit=limit,
+            filters=filters,
+            segmentation_type=SegmentationType(record["type"]),
         )
 
     return await read_value(tx, edition_id, read)

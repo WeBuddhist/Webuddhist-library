@@ -128,7 +128,7 @@ async def delete(tx: AsyncManagedTransaction, edition_id: str) -> None:
             f"Edition '{edition_id}' cannot be deleted because excerpt edition(s) {', '.join(users)} use it"
         )
     else:
-        await segmentation_database.delete_by_edition(tx, edition_id)
+        await segmentation_database.delete_by_edition(tx, edition_id, segmentation_type=None)
     for query in (pagination_database.DELETE_ALL_QUERY, table_of_contents.DELETE_ALL_QUERY):
         await tx.run(query, edition_id=edition_id)
     for kind in (bibliographic.BIBLIOGRAPHY, note.NOTE, mark.MARK):

@@ -23,29 +23,29 @@ def _aligned_segment(side: LiteralString) -> LiteralString:
 VALIDATE_SEGMENT_REFERENCES_QUERY: LiteralString = """
 RETURN
   [reference IN $source_segment_references WHERE count {
-    (:Edition {id: $source_edition_id})-[:HAS_SEGMENTATION]->(:Segmentation)
+    (:Edition {id: $source_edition_id})-[:HAS_SEGMENTATION]->(:Segmentation {type: 'source'})
       <-[:SEGMENT_OF]-(:Segment {reference: reference})
   } <> 1] AS invalid_source_segment_references,
   [reference IN $target_segment_references WHERE count {
-    (:Edition {id: $target_edition_id})-[:HAS_SEGMENTATION]->(:Segmentation)
+    (:Edition {id: $target_edition_id})-[:HAS_SEGMENTATION]->(:Segmentation {type: 'source'})
       <-[:SEGMENT_OF]-(:Segment {reference: reference})
   } <> 1] AS invalid_target_segment_references
 """
 DELETE_EDITION_PAIR_QUERY: LiteralString = """
-MATCH (:Edition {id: $source_edition_id})-[:HAS_SEGMENTATION]->(:Segmentation)
+MATCH (:Edition {id: $source_edition_id})-[:HAS_SEGMENTATION]->(:Segmentation {type: 'source'})
   <-[:SEGMENT_OF]-(source_segment:Segment)
-  -[relationship:ALIGNED_TO]->(target_segment:Segment)-[:SEGMENT_OF]->(:Segmentation)
+  -[relationship:ALIGNED_TO]->(target_segment:Segment)-[:SEGMENT_OF]->(:Segmentation {type: 'source'})
   <-[:HAS_SEGMENTATION]-(:Edition {id: $target_edition_id})
 DELETE relationship
 RETURN count(relationship) AS count
 """
 CREATE_EDITION_PAIR_QUERY: LiteralString = """
 UNWIND $alignments AS alignment
-MATCH (:Edition {id: $source_edition_id})-[:HAS_SEGMENTATION]->(:Segmentation)
+MATCH (:Edition {id: $source_edition_id})-[:HAS_SEGMENTATION]->(:Segmentation {type: 'source'})
   <-[:SEGMENT_OF]-(source_segment:Segment {
     reference: alignment.source_segment_reference
   })
-MATCH (:Edition {id: $target_edition_id})-[:HAS_SEGMENTATION]->(:Segmentation)
+MATCH (:Edition {id: $target_edition_id})-[:HAS_SEGMENTATION]->(:Segmentation {type: 'source'})
   <-[:SEGMENT_OF]-(target_segment:Segment {
     reference: alignment.target_segment_reference
   })
@@ -55,9 +55,9 @@ RETURN count(*) AS count
 GET_EDITION_PAIR_QUERY: LiteralString = f"""
 MATCH (source_edition:Edition {{id: $source_edition_id}})-[:EDITION_OF]->(source_text:Text)
 MATCH (target_edition:Edition {{id: $target_edition_id}})-[:EDITION_OF]->(target_text:Text)
-MATCH (source_edition)-[:HAS_SEGMENTATION]->(source_segmentation:Segmentation)
+MATCH (source_edition)-[:HAS_SEGMENTATION]->(source_segmentation:Segmentation {{type: 'source'}})
   <-[:SEGMENT_OF]-(source_segment:Segment)-[:ALIGNED_TO]->(target_segment:Segment)
-  -[:SEGMENT_OF]->(target_segmentation:Segmentation)<-[:HAS_SEGMENTATION]-(target_edition)
+  -[:SEGMENT_OF]->(target_segmentation:Segmentation {{type: 'source'}})<-[:HAS_SEGMENTATION]-(target_edition)
 {segment_lines("source_segment", "source_")}
 {segment_lines("target_segment", "target_")}
 WITH * WHERE size(source_lines) > 0 AND size(target_lines) > 0
@@ -70,8 +70,8 @@ RETURN {_aligned_segment("source")}, {_aligned_segment("target")}
 """
 GET_BY_EDITION_QUERY: LiteralString = """
 MATCH (e:Edition {id: $edition_id})-[:EDITION_OF]->(et:Text)
-MATCH (e)-[:HAS_SEGMENTATION]->(:Segmentation)<-[:SEGMENT_OF]-(s:Segment)
-      -[r:ALIGNED_TO]-(os:Segment)-[:SEGMENT_OF]->(:Segmentation)
+MATCH (e)-[:HAS_SEGMENTATION]->(:Segmentation {type: 'source'})<-[:SEGMENT_OF]-(s:Segment)
+      -[r:ALIGNED_TO]-(os:Segment)-[:SEGMENT_OF]->(:Segmentation {type: 'source'})
       <-[:HAS_SEGMENTATION]-(o:Edition)-[:EDITION_OF]->(ot:Text)
 WITH e, et, o, ot, startNode(r) = s AS outgoing
 RETURN DISTINCT

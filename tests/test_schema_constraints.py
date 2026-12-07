@@ -7,12 +7,13 @@ from database import application, audio, category, migrations, tag
 from database import edition as edition_database
 from database import person as person_database
 from database import text as text_database
-from database.annotation import table_of_contents
+from database.annotation import segmentation, table_of_contents
 from database.neo4j_triggers import TRIGGERS
 from errors import DataValidationError
 from identifier import generate_id
 from models.audio import AudioInput
 from models.category import CategoryInput
+from models.enums import SegmentationType
 from models.tag import TagInput
 from models.text import TextInput, TextOutput, TextPatch
 from tests.schema_contract import EXPECTED_CONSTRAINTS, EXPECTED_INDEXES
@@ -69,6 +70,22 @@ async def test_migration_exempts_only_recording_fields_and_links_it_repairs(test
         assert errors["enforce_recording_follows"] == {"modern"}
         assert errors["enforce_has_language_target"] == errors["enforce_has_license_target"] == {"legacy"}
         await tx.rollback()
+
+
+async def test_migration_marks_untyped_segmentations_as_source(test_database):
+    db = test_database
+    _, _, _, edition_id = await create_test_edition(db)
+    async with db.get_session() as session, await session.begin_transaction() as tx:
+        await tx.run("MATCH (:Edition {id:$id})-[:HAS_SEGMENTATION]->(s) REMOVE s.type", id=edition_id)
+        for repairs in (None, migrations._SEGMENTATION_REPAIRS):
+            rules = set()
+            for trigger in TRIGGERS:
+                rules |= {row["rule"] for row in await (await tx.run(trigger.audit_query(repairs))).data()}
+            assert ("enforce_segmentation_type_property" in rules) is (repairs is None)
+        typed = await (await tx.run(migrations.TYPE_SEGMENTATIONS_QUERY)).single()
+        assert typed["typed"] == 1
+        await tx.commit()
+    assert (await segmentation.get_by_edition(db, edition_id)).type == SegmentationType.SOURCE
 
 
 def contend_before(monkeypatch, target, method):
@@ -147,11 +164,11 @@ async def test_migration_audits_enum_values_written_directly(test_database):
     _, text_id, _, edition_id = await create_test_edition(db)
     audio_id = await audio.create(db, text_id, AudioInput(contributions=[{"type": "ai", "id": "singer", "role": "singer"}]))
     segment, = await db.query("""
-        MATCH (a:Audio {id:$audio}), (e:Edition {id:$edition})-[:HAS_SEGMENTATION]->()<-[:SEGMENT_OF]-(s:Segment)
+        MATCH (a:Audio {id:$audio}), (e:Edition {id:$edition})-[:HAS_SEGMENTATION]->(sg)<-[:SEGMENT_OF]-(s:Segment)
         CREATE (r:Recording {id:'rec', format:'unlisted', audio_key:'file', size_bytes:1})-[:RENDITION_OF]->(a),
                (r)-[:FOLLOWS]->(e)
-        SET s.type = 'unlisted'
-        RETURN s.id AS id
+        SET s.type = 'unlisted', sg.type = 'unlisted'
+        RETURN s.id AS id, sg.id AS segmentation
     """, audio=audio_id, edition=edition_id, write=True)
     lookup_labels = ["RoleType", "EditionType", "LicenseType", "NoteType", "MarkType", "BibliographyType", "AttributeType"]
     lookups = await db.query("""
@@ -159,7 +176,11 @@ async def test_migration_audits_enum_values_written_directly(test_database):
     """, labels=lookup_labels, write=True)
 
     expected = {f"{row['label']}.name.enum": [row["id"]] for row in lookups}
-    expected.update({"Recording.format.enum": ["rec"], "Segment.type.enum": [segment["id"]]})
+    expected.update({
+        "Recording.format.enum": ["rec"],
+        "Segment.type.enum": [segment["id"]],
+        "Segmentation.type.enum": [segment["segmentation"]],
+    })
     assert await migrations.audit_schema(db._driver, db._database) == expected
 
 

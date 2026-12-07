@@ -626,7 +626,7 @@ class TestEditionAnnotations(TestEditionsEndpoints):
         segments_url = f"/v2/editions/{edition_id}/segmentation/segments"
         missing = await client.get(segments_url)
         assert missing.status_code == 404
-        assert missing.json()["detail"] == f"Segmentation for edition '{edition_id}' not found"
+        assert missing.json()["detail"] == f"Source segmentation for edition '{edition_id}' not found"
 
         annotation_data = {
             "segments": [
