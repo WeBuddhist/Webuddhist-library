@@ -301,11 +301,18 @@ async def get_recordings(edition_id: EditionId, db: DatabaseDep) -> list[Recordi
 
 
 @router.get(
-    "/{edition_id}/related", summary="Get related editions", description="Find editions related to a given edition."
+    "/{edition_id}/related",
+    summary="Get related editions",
+    description=(
+        "Find editions aligned with a given edition through its `source` (default) or `subtitle` segmentation, "
+        "plus editions of its text's translations and commentaries, which are returned whatever the type."
+    ),
 )
-async def get_related_editions(edition_id: EditionId, db: DatabaseDep) -> list[EditionOutput]:
+async def get_related_editions(
+    edition_id: EditionId, db: DatabaseDep, segmentation_type: SegmentationTypeQuery = SegmentationType.SOURCE
+) -> list[EditionOutput]:
     logger.info("Finding related editions for edition ID: %s", edition_id)
-    return await edition.get_related(db, edition_id)
+    return await edition.get_related(db, edition_id, segmentation_type)
 
 
 @router.delete(

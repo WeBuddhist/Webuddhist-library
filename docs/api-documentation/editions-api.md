@@ -627,7 +627,7 @@ Returns the recordings that follow the edition: the audio files whose cues point
 GET /v2/editions/{edition_id}/related
 ```
 
-Returns editions related through alignment or text relationships.
+Returns editions related through alignment or text relationships. `type` (`source` or `subtitle`, default `source`) chooses which alignments count: without it, only editions aligned through source segments are returned, along with editions of related texts.
 
 ## Developer Notes
 

@@ -871,6 +871,10 @@ class TestRelatedEditions(TestEditionsEndpoints):
         assert len(data) == 1
         assert data[0]["id"] == translation_edition_id
 
+        subtitle = await client.get(f"/v2/editions/{original_edition_id}/related", params={"type": "subtitle"})
+        assert subtitle.status_code == 200
+        assert [edition["id"] for edition in subtitle.json()] == [translation_edition_id]
+
     async def test_get_related_via_commentary(self, client, test_database, test_person_data):
         """Test getting related editions via commentary relationship"""
         person_id = await self._create_test_person(test_database, test_person_data)
@@ -898,6 +902,10 @@ class TestRelatedEditions(TestEditionsEndpoints):
         data = response.json()
         assert len(data) == 1
         assert data[0]["id"] == commentary_edition_id
+
+        subtitle = await client.get(f"/v2/editions/{root_edition_id}/related", params={"type": "subtitle"})
+        assert subtitle.status_code == 200
+        assert [edition["id"] for edition in subtitle.json()] == [commentary_edition_id]
 
     async def test_get_related_bidirectional(self, client, test_database, test_person_data):
         """Test that related editions work bidirectionally (from translation to original)"""

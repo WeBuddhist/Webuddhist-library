@@ -5,7 +5,7 @@ from database.annotation import pagination as pagination_database
 from database.annotation import segmentation as segmentation_database
 from errors import DataConflictError, DataValidationError
 from models.edition import EditionOutput
-from models.enums import EditionType
+from models.enums import EditionType, SegmentationType
 from storage import edition_key
 
 from . import excerpt, nomen, span
@@ -61,10 +61,10 @@ WHERE $edition_type IS NULL OR EXISTS {{ (m)-[:HAS_TYPE]->(:EditionType {{name: 
 GET_RELATED_QUERY: LiteralString = f"""
 CALL () {{
     MATCH (:Edition {{id: $edition_id}})
-          -[:HAS_SEGMENTATION]->(:Segmentation)
+          -[:HAS_SEGMENTATION]->(:Segmentation {{type: $type}})
           <-[:SEGMENT_OF]-(:Segment)
           -[:ALIGNED_TO]-(:Segment)
-          -[:SEGMENT_OF]->(:Segmentation)
+          -[:SEGMENT_OF]->(:Segmentation {{type: $type}})
           <-[:HAS_SEGMENTATION]-(m:Edition)
     WHERE m.id <> $edition_id
     RETURN m
@@ -187,9 +187,13 @@ async def get(tx: AsyncManagedTransaction, edition_id: str) -> EditionOutput:
 
 
 @reading
-async def get_related(tx: AsyncManagedTransaction, edition_id: str) -> list[EditionOutput]:
-    """Find all editions related through alignment or text relationships."""
-    return await fetch_all(tx, GET_RELATED_QUERY, EditionOutput, field="edition", edition_id=edition_id)
+async def get_related(
+    tx: AsyncManagedTransaction, edition_id: str, segmentation_type: SegmentationType = SegmentationType.SOURCE
+) -> list[EditionOutput]:
+    """Find all editions related through alignments of one segmentation type or through text relationships."""
+    return await fetch_all(
+        tx, GET_RELATED_QUERY, EditionOutput, field="edition", edition_id=edition_id, type=segmentation_type
+    )
 
 
 @writing

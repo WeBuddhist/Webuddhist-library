@@ -63,7 +63,9 @@ For edition-level relationships, use:
 GET /v2/editions/{edition_id}/related
 ```
 
-This returns editions related through alignment or through the related texts behind those editions.
+This returns editions aligned with this edition, plus editions of texts that are translations or commentaries of this edition's text, or that it translates or comments on.
+
+`type` (`source` or `subtitle`, default `source`) chooses which alignments count, so without it an edition aligned only through subtitle segments is left out. Editions of related texts are returned whatever the type. See [editions-api.md](editions-api.md#related-editions).
 
 ## Developer Notes
 

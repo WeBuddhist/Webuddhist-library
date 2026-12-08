@@ -435,3 +435,29 @@ class TestSubtitleAlignments:
         assert response.status_code == 204
         assert _references(await client.get(path, params={"type": "subtitle"})) == []
         assert _references(await client.get(path)) == [("1", "1"), ("2", "2")]
+
+    async def test_requests_without_a_type_use_the_source_segmentation(self, client, test_database):
+        root_id, translation_id, _, _, path = await self._pair(client, test_database)
+        subtitle_partner_id, _ = await _subtitled_edition(client, test_database, "Subtitle Only Partner")
+        response = await client.put(
+            f"/v2/editions/{root_id}/alignments/{subtitle_partner_id}",
+            params={"type": "subtitle"},
+            json=_pairs(("1:1", "1:1")),
+        )
+        assert response.status_code == 204
+
+        assert (await client.get(f"/v2/editions/{root_id}/segmentation")).json()["type"] == "source"
+        segments = await client.get(f"/v2/editions/{root_id}/segmentation/segments")
+        assert [segment["reference"] for segment in segments.json()["items"]] == ["1", "2"]
+        assert _references(await client.get(path)) == [("1", "1"), ("2", "2")]
+        rows = (await client.get(f"/v2/editions/{root_id}/alignments")).json()
+        assert [row["target_edition_id"] for row in rows] == [translation_id]
+
+        related = {item["id"] for item in (await client.get(f"/v2/editions/{root_id}/related")).json()}
+        assert related == {translation_id}
+        response = await client.get(f"/v2/editions/{root_id}/related", params={"type": "subtitle"})
+        assert {item["id"] for item in response.json()} == {translation_id, subtitle_partner_id}
+
+        assert (await client.delete(path)).status_code == 204
+        assert _references(await client.get(path)) == []
+        assert len(_references(await client.get(path, params={"type": "subtitle"}))) == 3

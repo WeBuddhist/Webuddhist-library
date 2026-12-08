@@ -351,7 +351,7 @@ Segments response:
 
 Deleting a segmentation returns `204 No Content`. Any `ALIGNED_TO` relationships attached to its segments are removed with the segments. The `source` segmentation cannot be deleted while the edition has a `subtitle` segmentation: delete the subtitle segmentation first, otherwise the request returns `409 Conflict`.
 
-Alignments take `type` and pair segments of that type only. Related segments follow the segmentation type of the segment they start from. Content search uses only `source` segmentations.
+Alignments take `type` and pair segments of that type only. Related editions take `type` too (default `source`), and editions of related texts are returned whatever the type. Related segments follow the segmentation type of the segment they start from. Content search uses only `source` segmentations.
 
 ### Alignment
 
