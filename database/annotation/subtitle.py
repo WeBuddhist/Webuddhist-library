@@ -2,14 +2,16 @@
 
 Each subtitle segment lies inside one source segment and is named after it: `1-3:2` is the second piece of source
 segment `1-3`, and an unsplit segment becomes `1-3:1`. The pieces of a source segment are numbered from 1 in order
-and together cover it exactly, so the subtitles cover the same text as the source segmentation.
+and together cover it exactly, end to end without gaps or overlaps, so the subtitles cover the same text as the
+source segmentation.
 """
 
 from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 
-from models.annotation import SegmentInput
+from models.annotation import SegmentInput, SegmentOutput
 
 SEPARATOR = ":"
 MAX_REPORTED = 100
@@ -37,7 +39,9 @@ def _label(segment: SourceSegment) -> str:
     return f"'{segment.reference}'" if segment.reference else f"at [{segment.start},{segment.end})"
 
 
-def subtitle_errors(sources: Sequence[SourceSegment], subtitles: Sequence[SegmentInput]) -> list[SubtitleError]:
+def subtitle_errors(
+    sources: Sequence[SourceSegment], subtitles: Sequence[SegmentInput | SegmentOutput]
+) -> list[SubtitleError]:
     """Check subtitle segments against the edition's source segments, both in text order.
 
     A piece that crosses source boundaries is reported once; the source segments it overlaps are not also reported
@@ -45,7 +49,7 @@ def subtitle_errors(sources: Sequence[SourceSegment], subtitles: Sequence[Segmen
     """
     parents = [segment for segment in sources if segment.start < segment.end]
     starts = [segment.start for segment in parents]
-    pieces: dict[str, list[SegmentInput]] = {}
+    pieces: dict[str, list[SegmentInput | SegmentOutput]] = {}
     overlapped: set[str] = set()
     errors: list[SubtitleError] = []
     for index, subtitle in enumerate(subtitles):
@@ -79,6 +83,10 @@ def subtitle_errors(sources: Sequence[SourceSegment], subtitles: Sequence[Segmen
             errors.append(SubtitleError(None, f"Source segment {_label(parent)} has no subtitle segment"))
         elif covered[0].span.start != parent.start or covered[-1].span.end != parent.end:
             errors.append(SubtitleError(None, f"Subtitle segments do not cover all of source segment {_label(parent)}"))
+        elif any(after.span.start != before.span.end for before, after in pairwise(covered)):
+            errors.append(
+                SubtitleError(None, f"Subtitle segments of source segment {_label(parent)} overlap or leave a gap")
+            )
     return errors
 
 

@@ -212,7 +212,9 @@ async def commit_content_edit(
     if current.revision != previous.revision:
         raise DataConflictError(f"Edition changed: expected revision {previous.revision}, current {current.revision}")
     if span_edit is not None:
+        edit_start, _, new_len = span_edit
         await span.adjust_spans(tx, edition_id, *span_edit)
+        await segmentation_database.check_subtitles_after_edit(tx, edition_id, edit_start, edit_start + new_len)
         await excerpt.propagate_edit(tx, edition_id, *span_edit)
     await tx.run(
         """

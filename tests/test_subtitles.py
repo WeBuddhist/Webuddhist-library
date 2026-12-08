@@ -1,4 +1,5 @@
 """Subtitle segments checked against source segments, without a database."""
+
 import pytest
 
 from database.annotation.subtitle import SourceSegment, SubtitleError, source_reference_errors, subtitle_errors
@@ -32,16 +33,22 @@ def test_pieces_with_several_lines_are_measured_from_first_to_last_line():
     ]
 
 
-@pytest.mark.parametrize(("change", "expected"), [
-    ({0: ("1-1:2", 0, 4), 1: ("1-1:1", 4, 10)}, [
-        SubtitleError(0, "Reference must be '1-1:1', found '1-1:2'"),
-        SubtitleError(1, "Reference must be '1-1:2', found '1-1:1'"),
-    ]),
-    ({2: ("1-1:3", 10, 15)}, [SubtitleError(2, "Reference must be '1-2:1', found '1-1:3'")]),
-    ({2: ("1-2", 10, 15)}, [SubtitleError(2, "Reference must be '1-2:1', found '1-2'")]),
-    ({2: (None, 10, 15)}, [SubtitleError(2, "Reference must be '1-2:1', found no reference")]),
-    ({2: ("1-2:01", 10, 15)}, [SubtitleError(2, "Reference must be '1-2:1', found '1-2:01'")]),
-])
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (
+            {0: ("1-1:2", 0, 4), 1: ("1-1:1", 4, 10)},
+            [
+                SubtitleError(0, "Reference must be '1-1:1', found '1-1:2'"),
+                SubtitleError(1, "Reference must be '1-1:2', found '1-1:1'"),
+            ],
+        ),
+        ({2: ("1-1:3", 10, 15)}, [SubtitleError(2, "Reference must be '1-2:1', found '1-1:3'")]),
+        ({2: ("1-2", 10, 15)}, [SubtitleError(2, "Reference must be '1-2:1', found '1-2'")]),
+        ({2: (None, 10, 15)}, [SubtitleError(2, "Reference must be '1-2:1', found no reference")]),
+        ({2: ("1-2:01", 10, 15)}, [SubtitleError(2, "Reference must be '1-2:1', found '1-2:01'")]),
+    ],
+)
 def test_each_piece_must_be_named_after_its_source_segment_in_order(change, expected):
     assert subtitle_errors(SOURCES, pieces(*(change.get(i, item) for i, item in enumerate(VALID)))) == expected
 
@@ -75,6 +82,15 @@ def test_every_source_segment_must_be_covered():
     ]
     assert subtitle_errors(SOURCES, pieces(*VALID[:3])) == [
         SubtitleError(None, "Source segment '1-3' has no subtitle segment"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "first, second", [(("1-1:1", 0, 4), ("1-1:2", 5, 10)), (("1-1:1", 0, 6), ("1-1:2", 4, 10))], ids=["gap", "overlap"]
+)
+def test_pieces_must_meet_end_to_end(first, second):
+    assert subtitle_errors(SOURCES, pieces(first, second, *VALID[2:])) == [
+        SubtitleError(None, "Subtitle segments of source segment '1-1' overlap or leave a gap"),
     ]
 
 

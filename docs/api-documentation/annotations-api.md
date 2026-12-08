@@ -84,7 +84,7 @@ A subtitle segmentation is rejected with `422` unless all of the following hold:
 - every subtitle segment covers at least one character and lies inside a single source segment;
 - that source segment has a `reference`, and the subtitle segment's `reference` is that reference, `:`, and the piece number;
 - piece numbers start at `1` and increase by one in text order within each source segment;
-- the pieces of each source segment cover it exactly, so the subtitles cover the same text as the source segmentation.
+- the pieces of each source segment cover it exactly, from its start to its end, so the subtitles cover the same text as the source segmentation. Segments are already contiguous, so pieces never overlap or leave gaps between them.
 
 The response lists every problem in `errors`, each with a `detail` and a `pointer`: `#/body/segments/{index}` for one subtitle segment, or `#/body` for a source segment that is not fully covered. A subtitle segment that crosses source boundaries is reported once, without also reporting the source segments it overlaps. At most 100 problems are listed; when there are more, a last entry says how many were left out.
 
@@ -96,6 +96,19 @@ The response lists every problem in `errors`, each with a `detail` and a `pointe
   "errors": [
     {"detail": "[2,7) does not lie inside a single source segment", "pointer": "#/body/segments/1"},
     {"detail": "Subtitle segments do not cover all of source segment '1-1'", "pointer": "#/body"}
+  ]
+}
+```
+
+Content edits keep these rules. Source and subtitle segments shift with an edit separately, so an edit at or across a segment boundary can remove a subtitle piece or move one into another source segment. After `PATCH /v2/editions/{edition_id}/content`, the pieces of every source segment the edit touched are checked again; if they no longer pass, the edit returns `422`, and the content and both segmentations stay unchanged. Each problem in `errors` names the subtitle segment by reference and points at `#/body`. To make such an edit, delete the subtitle segmentation, edit the content, and add the subtitle segmentation again, cut to fit the edited text. Deleting the subtitle segmentation also deletes its subtitle alignments with other editions, so upload those again too; source alignments are not affected.
+
+```json
+{
+  "title": "Unprocessable Content",
+  "status": 422,
+  "detail": "The edit breaks the subtitle segmentation; delete it, edit the content, then add it again: Subtitle segment '1:2': Reference must be '2:1', found '1:2'",
+  "errors": [
+    {"detail": "Subtitle segment '1:2': Reference must be '2:1', found '1:2'", "pointer": "#/body"}
   ]
 }
 ```

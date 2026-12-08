@@ -123,6 +123,49 @@ def _reject(message: str, errors: list[SubtitleError], pointer: str) -> None:
     raise DataValidationError(f"{message}: {errors[0].detail}", reported)
 
 
+async def check_subtitles_after_edit(tx: AsyncManagedTransaction, edition_id: str, start: int, end: int) -> None:
+    """After a content edit, re-check the subtitle pieces of every source segment touching `[start, end]`.
+
+    Source and subtitle segments shift separately, so an edit at or across a boundary can move a piece into
+    another source segment, remove one, or leave a source segment uncut. Pieces the edit only shifted are not
+    re-checked. Positions are the edited content's.
+    """
+    if not await _exists(tx, edition_id, SegmentationType.SUBTITLE):
+        return
+    touched = await fetch_all(
+        tx,
+        GET_SEGMENTS_IN_RANGE_QUERY,
+        SegmentOutput,
+        edition_id=edition_id,
+        type=SegmentationType.SOURCE,
+        start=start,
+        end=end,
+    )
+    if not touched:
+        return
+    sources = [SourceSegment(s.id, s.reference, s.span.start, s.span.end) for s in touched]
+    low, high = sources[0].start, sources[-1].end
+    nearby = await fetch_all(
+        tx,
+        GET_SEGMENTS_IN_RANGE_QUERY,
+        SegmentOutput,
+        edition_id=edition_id,
+        type=SegmentationType.SUBTITLE,
+        start=low,
+        end=high,
+    )
+    pieces = [piece for piece in nearby if piece.span.start < high and low < piece.span.end]
+    errors = [
+        error
+        if error.index is None
+        else SubtitleError(None, f"Subtitle segment '{pieces[error.index].reference}': {error.detail}")
+        for error in subtitle_errors(sources, pieces)
+    ]
+    _reject(
+        "The edit breaks the subtitle segmentation; delete it, edit the content, then add it again", errors, "#/body"
+    )
+
+
 @writing
 async def add(
     tx: AsyncManagedTransaction,
