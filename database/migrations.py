@@ -238,6 +238,18 @@ async def upgrade_recordings(driver: AsyncDriver, database: str) -> int:
     return converted
 
 
+async def type_segmentations(driver: AsyncDriver, database: str) -> int:
+    """Mark segmentations from before segmentation types as source; return how many changed.
+
+    Run it after the current triggers are installed: from then on a segmentation written without a type is
+    rejected, so none created by the code still serving can stay untyped.
+    """
+    records, _, _ = await driver.execute_query(TYPE_SEGMENTATIONS_QUERY, database_=database)
+    typed = records[0]["typed"]
+    logger.info("Marked %d untyped segmentation(s) as source", typed)
+    return typed
+
+
 async def install_constraints(driver: AsyncDriver, database: str) -> None:
     """Apply the unique constraints and property indexes declared in neo4j_schema.yaml."""
     # The Source.name uniqueness constraint supplies its own range index on the same schema.
@@ -287,5 +299,4 @@ async def migrate(driver: AsyncDriver, database: str) -> None:
     # The old triggers required this edge. The recited text now supplies the Work.
     await driver.execute_query("MATCH ()-[rel:AUDIO_OF]->() DELETE rel", database_=database)
     await upgrade_recordings(driver, database)
-    records, _, _ = await driver.execute_query(TYPE_SEGMENTATIONS_QUERY, database_=database)
-    logger.info("Marked %d untyped segmentation(s) as source", records[0]["typed"])
+    await type_segmentations(driver, database)

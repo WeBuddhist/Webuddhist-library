@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from neo4j.exceptions import ClientError, DatabaseError
 
-from database import application, audio, category, migrations, tag
+from database import application, audio, category, migrations, neo4j_triggers, tag
 from database import edition as edition_database
 from database import person as person_database
 from database import text as text_database
@@ -96,6 +96,31 @@ async def test_migration_marks_untyped_segmentations_as_source(test_database):
         typed = await (await tx.run(migrations.TYPE_SEGMENTATIONS_QUERY)).single()
         assert typed["typed"] == 1
         await tx.commit()
+    assert (await segmentation.get_by_edition(db, edition_id)).type == SegmentationType.SOURCE
+
+
+async def test_schema_install_marks_untyped_segmentations_as_source_after_the_triggers(
+    test_database, _neo4j_container, monkeypatch
+):
+    from config import Settings
+    from scripts import install_neo4j_schema
+
+    db = test_database
+    _, _, _, edition_id = await create_test_edition(db)
+    monkeypatch.setattr(install_neo4j_schema, "settings", Settings(
+        neo4j_uri=_neo4j_container["uri"], neo4j_username="neo4j",
+        neo4j_password=_neo4j_container["password"], neo4j_database=db._database,
+    ))
+    assert list(install_neo4j_schema.STEPS) == ["constraints", "triggers", "segmentation_types"]
+    try:
+        # A database from before segmentation types: its triggers did not require one.
+        with monkeypatch.context() as patch:
+            patch.setattr(neo4j_triggers, "TRIGGERS", [t for t in TRIGGERS if t.name != "enforce_node_properties"])
+            await neo4j_triggers.install_triggers(db._driver, db._database)
+            await db.query("MATCH (:Edition {id:$id})-[:HAS_SEGMENTATION]->(s) REMOVE s.type", id=edition_id, write=True)
+        await install_neo4j_schema.main(list(install_neo4j_schema.STEPS))
+    finally:
+        await neo4j_triggers.install_triggers(db._driver, db._database)
     assert (await segmentation.get_by_edition(db, edition_id)).type == SegmentationType.SOURCE
 
 

@@ -1,5 +1,9 @@
 """Install Neo4j constraints, indexes and APOC triggers: python -m scripts.install_neo4j_schema [STEP ...]
 
+Every deploy runs all steps, in order, before restarting the API. After the triggers, `segmentation_types`
+marks segmentations from before segmentation types as source, so the new code finds them; it is a no-op
+once they are typed.
+
 Requires NEO4J_URI, NEO4J_USERNAME, NEO4J_PASSWORD and NEO4J_DATABASE (default: neo4j), via .env or the shell.
 """
 
@@ -10,12 +14,12 @@ import logging
 from neo4j import AsyncGraphDatabase, AsyncResult
 
 from config import settings
-from database.migrations import install_constraints
+from database.migrations import install_constraints, type_segmentations
 from database.neo4j_triggers import install_triggers
 
 logger = logging.getLogger(__name__)
 
-STEPS = {"constraints": install_constraints, "triggers": install_triggers}
+STEPS = {"constraints": install_constraints, "triggers": install_triggers, "segmentation_types": type_segmentations}
 
 
 async def main(steps: list[str]) -> None:
