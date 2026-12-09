@@ -7,8 +7,8 @@ Annotations attach structured information to edition content using character spa
 - **Span**: A half-open character range where `start` is inclusive and `end` is exclusive.
 - **Lines**: Continuous spans inside a segment or page. Adjacent lines must be sorted and touch each other.
 - **Segmentation**: A set of logical content segments for an edition. An edition has at most one segmentation of each type:
-  - `source` (the default) follows the source text: verses, lines or sentences.
-  - `subtitle` cuts the same content into shorter segments that fit on screen during live recitation. Only a critical edition can have one, and only after it has a `source` segmentation. Other edition types have only a `source` segmentation, and excerpt editions read only their source edition's `source` segmentation.
+  - `display` (the default) is what readers see: verses, lines or sentences.
+  - `subtitle` cuts the same content into shorter segments that fit on screen during live recitation. Only a critical edition can have one, and only after it has a `display` segmentation. Other edition types have only a `display` segmentation, and excerpt editions read only their source edition's `display` segmentation.
 - **Segment type**: Every segment has a `type`. It defaults to `"paragraph"` when omitted. Allowed values are `"paragraph"`, `"verse"`, `"title"`, `"back_matter"`, `"front_matter"`, and `"top_segment"`.
 - **Alignment**: A mapping between segments in an aligned edition and target segments in another edition.
 - **Pagination**: A mapping from character spans to page or folio references.
@@ -67,11 +67,11 @@ Segments and their lines must be ordered and contiguous: each span's end must eq
 `type` is optional and defaults to `"paragraph"`.
 `reference` is optional for general segmentation use, but required for segments that will be aligned by reference.
 
-Add `?type=subtitle` to create the subtitle segmentation; without it the request creates the `source` segmentation. Creating a second segmentation of the same type returns `409 Conflict`, as does creating a subtitle segmentation on an edition that is not critical, or before the edition has a source segmentation.
+Add `?type=subtitle` to create the subtitle segmentation; without it the request creates the `display` segmentation. Creating a second segmentation of the same type returns `409 Conflict`, as does creating a subtitle segmentation on an edition that is not critical, or before the edition has a display segmentation.
 
-A critical edition's `source` references cannot contain `:`, because its subtitle references use it as a separator. Other editions have no subtitles, so their references may contain `:`.
+A critical edition's `display` references cannot contain `:`, because its subtitle references use it as a separator. Other editions have no subtitles, so their references may contain `:`.
 
-Subtitle segments cut the source segments into pieces, and each piece is named after the source segment it lies in:
+Subtitle segments cut the display segments into pieces, and each piece is named after the display segment it lies in:
 
 | Source | Subtitles |
 |---|---|
@@ -81,34 +81,36 @@ Subtitle segments cut the source segments into pieces, and each piece is named a
 
 A subtitle segmentation is rejected with `422` unless all of the following hold:
 
-- every subtitle segment covers at least one character and lies inside a single source segment;
-- that source segment has a `reference`, and the subtitle segment's `reference` is that reference, `:`, and the piece number;
-- piece numbers start at `1` and increase by one in text order within each source segment;
-- the pieces of each source segment cover it exactly, from its start to its end, so the subtitles cover the same text as the source segmentation. Segments are already contiguous, so pieces never overlap or leave gaps between them.
+- every subtitle segment covers at least one character and lies inside a single display segment;
+- that display segment has a `reference`, and the subtitle segment's `reference` is that reference, `:`, and the piece number;
+- piece numbers start at `1` and increase by one in text order within each display segment;
+- the pieces of each display segment cover it exactly, from its start to its end, so the subtitles cover the same text as the display segmentation. Segments are already contiguous, so pieces never overlap or leave gaps between them.
 
-The response lists every problem in `errors`, each with a `detail` and a `pointer`: `#/body/segments/{index}` for one subtitle segment, or `#/body` for a source segment that is not fully covered. A subtitle segment that crosses source boundaries is reported once, without also reporting the source segments it overlaps. At most 100 problems are listed; when there are more, a last entry says how many were left out.
+The response lists every problem in `errors`, each with a `detail` and a `pointer`: `#/body/segments/{index}` for one subtitle segment, or `#/body` for a display segment that is not fully covered. A subtitle segment that crosses display boundaries is reported once, without also reporting the display segments it overlaps. At most 100 problems are listed; when there are more, a last entry says how many were left out.
 
 ```json
 {
   "title": "Unprocessable Content",
   "status": 422,
-  "detail": "Subtitle segments do not match the source segmentation: [2,7) does not lie inside a single source segment",
+  "detail": "Subtitle segments do not match the display segmentation: [2,7) does not lie inside a single display segment",
   "errors": [
-    {"detail": "[2,7) does not lie inside a single source segment", "pointer": "#/body/segments/1"},
-    {"detail": "Subtitle segments do not cover all of source segment '1-1'", "pointer": "#/body"}
+    {"detail": "[2,7) does not lie inside a single display segment", "pointer": "#/body/segments/1"},
+    {"detail": "Subtitle segments do not cover all of display segment '1-1'", "pointer": "#/body"}
   ]
 }
 ```
 
-Content edits keep these rules. Source and subtitle segments shift with an edit separately, so an edit at or across a segment boundary can remove a subtitle piece or move one into another source segment. After `PATCH /v2/editions/{edition_id}/content`, the pieces of every source segment the edit touched are checked again; if they no longer pass, the edit returns `422`, and the content and both segmentations stay unchanged. Each problem in `errors` names the subtitle segment by reference and points at `#/body`. To make such an edit, delete the subtitle segmentation, edit the content, and add the subtitle segmentation again, cut to fit the edited text. Deleting the subtitle segmentation also deletes its subtitle alignments with other editions, so upload those again too; source alignments are not affected.
+Content edits keep these rules. Subtitle boundaries move with the display boundaries: every display boundary is also a subtitle boundary, and an edit moves it to the same place in both segmentations, so a subtitle segment always stays inside the display segment it was cut from. When an edit replaces a whole display segment, that segment takes the new text, and the subtitle segment that starts where it starts takes it too. Subtitle segments that the edit removes entirely are deleted.
+
+Removing a subtitle segment can leave a gap in its display segment's numbering: for example, deleting all of `1-3:1` leaves `1-3:2` first. After `PATCH /v2/editions/{edition_id}/content`, the subtitle segments of every display segment the edit touched are checked again; if they no longer pass, the edit returns `422`, and the content and both segmentations stay unchanged. Each problem in `errors` names the subtitle segment by reference and points at `#/body`. Removing the last subtitle segments of a display segment leaves no gap and is accepted. To make an edit that is rejected, delete the subtitle segmentation, edit the content, and add the subtitle segmentation again, cut to fit the edited text. Deleting the subtitle segmentation also deletes its subtitle alignments with other editions, so upload those again too; display alignments are not affected.
 
 ```json
 {
   "title": "Unprocessable Content",
   "status": 422,
-  "detail": "The edit breaks the subtitle segmentation; delete it, edit the content, then add it again: Subtitle segment '1:2': Reference must be '2:1', found '1:2'",
+  "detail": "The edit breaks the subtitle segmentation; delete it, edit the content, then add it again: Subtitle segment '1-3:2': Reference must be '1-3:1', found '1-3:2'",
   "errors": [
-    {"detail": "Subtitle segment '1:2': Reference must be '2:1', found '1:2'", "pointer": "#/body"}
+    {"detail": "Subtitle segment '1-3:2': Reference must be '1-3:1', found '1-3:2'", "pointer": "#/body"}
   ]
 }
 ```
@@ -126,7 +128,7 @@ DELETE /v2/editions/{source_edition_id}/alignments/{target_edition_id}
 
 `PUT` validates every submitted reference first, then replaces all alignments from source edition segments to target edition segments and returns `204 No Content`. If any reference is missing, the whole request fails and existing alignments are unchanged.
 
-Every alignment endpoint takes `type` (`source` or `subtitle`, default `source`). Source segments align only with source segments and subtitle segments only with subtitle segments, so the two alignments of an edition pair are separate: replacing or deleting one leaves the other unchanged, and each `GET` returns only alignments of the requested type. References are looked up in the requested segmentation of each edition, so `1-3:2` names a subtitle segment and `1-3` a source segment. Subtitle alignments are stored as uploaded; they are not checked against the source alignment.
+Every alignment endpoint takes `type` (`display` or `subtitle`, default `display`). Display segments align only with display segments and subtitle segments only with subtitle segments, so the two alignments of an edition pair are separate: replacing or deleting one leaves the other unchanged, and each `GET` returns only alignments of the requested type. References are looked up in the requested segmentation of each edition, so `1-3:2` names a subtitle segment and `1-3` a display segment. Subtitle alignments are stored as uploaded; they are not checked against the source alignment.
 
 ```json
 {
@@ -317,12 +319,12 @@ A yigchung carries only its character span. The endpoint assigns the internal ma
 ### Segmentation
 
 ```http
-GET /v2/editions/{edition_id}/segmentation?type=source
-GET /v2/editions/{edition_id}/segmentation/segments?type=source&limit=500&offset=0
-DELETE /v2/editions/{edition_id}/segmentation?type=source
+GET /v2/editions/{edition_id}/segmentation?type=display
+GET /v2/editions/{edition_id}/segmentation/segments?type=display&limit=500&offset=0
+DELETE /v2/editions/{edition_id}/segmentation?type=display
 ```
 
-Each of these takes `type` (`source` or `subtitle`, default `source`) to choose which of the edition's segmentations to read or delete. The two `GET` endpoints return `404` when the edition has no segmentation of the requested type, and always for `type=subtitle` on an excerpt edition. `DELETE` returns `204` even when there is nothing of that type to delete.
+Each of these takes `type` (`display` or `subtitle`, default `display`) to choose which of the edition's segmentations to read or delete. The two `GET` endpoints return `404` when the edition has no segmentation of the requested type, and always for `type=subtitle` on an excerpt edition. `DELETE` returns `204` even when there is nothing of that type to delete.
 
 `GET /v2/editions/{edition_id}/segmentation` response:
 
@@ -331,7 +333,7 @@ Each of these takes `type` (`source` or `subtitle`, default `source`) to choose 
   "id": "SGN123",
   "edition_id": "ED123",
   "text_id": "TXT123",
-  "type": "source"
+  "type": "display"
 }
 ```
 
@@ -339,7 +341,7 @@ Each of these takes `type` (`source` or `subtitle`, default `source`) to choose 
 
 | Query | Type | Required | Default |
 |-------|------|----------|---------|
-| `type` | `source` or `subtitle` | No | `source` |
+| `type` | `display` or `subtitle` | No | `display` |
 | `limit` | integer, 1-500 | No | 500 |
 | `offset` | integer, >= 0 | No | 0 |
 
@@ -362,9 +364,9 @@ Segments response:
 }
 ```
 
-Deleting a segmentation returns `204 No Content`. Any `ALIGNED_TO` relationships attached to its segments are removed with the segments. The `source` segmentation cannot be deleted while the edition has a `subtitle` segmentation: delete the subtitle segmentation first, otherwise the request returns `409 Conflict`.
+Deleting a segmentation returns `204 No Content`. Any `ALIGNED_TO` relationships attached to its segments are removed with the segments. The `display` segmentation cannot be deleted while the edition has a `subtitle` segmentation: delete the subtitle segmentation first, otherwise the request returns `409 Conflict`.
 
-Alignments take `type` and pair segments of that type only. Related editions take `type` too (default `source`), and editions of related texts are returned whatever the type. Related segments follow the segmentation type of the segment they start from. Content search uses only `source` segmentations.
+Alignments take `type` and pair segments of that type only. Related editions take `type` too (default `display`), and editions of related texts are returned whatever the type. Related segments follow the segmentation type of the segment they start from. Content search uses only `display` segmentations.
 
 ### Alignment
 
@@ -378,7 +380,7 @@ Query:
 |-------|------|----------|---------|
 | `limit` | integer, 1-500 | No | 500 |
 | `offset` | integer, >= 0 | No | 0 |
-| `type` | `source` or `subtitle` | No | `source` |
+| `type` | `display` or `subtitle` | No | `display` |
 
 Segments response:
 

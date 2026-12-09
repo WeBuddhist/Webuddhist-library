@@ -410,7 +410,7 @@ class TestCreateEdition(TestEditionsEndpoints):
         metadata_response = await client.get(f"/v2/editions/{edition_id}")
         assert metadata_response.json()["type"] == "critical"
 
-    async def test_create_edition_rejects_separator_in_source_references(self, client, test_database, test_person_data):
+    async def test_create_edition_rejects_separator_in_display_references(self, client, test_database, test_person_data):
         person_id = await self._create_test_person(test_database, test_person_data)
         text_id = await self._create_test_text(test_database, person_id)
         edition_data = {
@@ -423,7 +423,7 @@ class TestCreateEdition(TestEditionsEndpoints):
 
         assert response.status_code == 422
         assert response.json()["errors"] == [
-            {"detail": "Source reference '1:1' cannot contain ':'", "pointer": "#/body/segmentation/segments/0"}
+            {"detail": "Display reference '1:1' cannot contain ':'", "pointer": "#/body/segmentation/segments/0"}
         ]
 
     async def test_create_second_critical_edition_fails(self, client, test_database, test_person_data):
@@ -642,7 +642,7 @@ class TestEditionAnnotations(TestEditionsEndpoints):
         segments_url = f"/v2/editions/{edition_id}/segmentation/segments"
         missing = await client.get(segments_url)
         assert missing.status_code == 404
-        assert missing.json()["detail"] == f"Source segmentation for edition '{edition_id}' not found"
+        assert missing.json()["detail"] == f"Display segmentation for edition '{edition_id}' not found"
 
         annotation_data = {
             "segments": [

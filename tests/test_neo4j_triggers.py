@@ -528,7 +528,7 @@ EXCERPT_EDITION_CASES = {
     """),
     "enforce_edition_has_type_when_2": _excerpt_edition_case("CREATE (:Span {start: 0, end: 1})-[:SPAN_OF]->(stored)"),
     "enforce_edition_has_segmentation_when_1_max_zero": _excerpt_edition_case(
-        "CREATE (edition)-[:HAS_SEGMENTATION]->(:Segmentation {id: randomUUID(), type: 'source'})"
+        "CREATE (edition)-[:HAS_SEGMENTATION]->(:Segmentation {id: randomUUID(), type: 'display'})"
     ),
 }
 for trigger_name, label, rel in [
@@ -561,7 +561,7 @@ def _catalog_integrity_cases() -> dict[str, str]:
                    (a)-[:HAS_CONTRIBUTION]->(owner:Contribution)-[:WITH_ROLE]->(:RoleType {name:'future-role'})
         """, nodes="[owner]"),
     }
-    for index, segmentation_type in [(2, "source"), (3, "subtitle")]:
+    for index, segmentation_type in [(2, "display"), (3, "subtitle")]:
         cases[f"enforce_edition_has_segmentation_when_{index}_max_one"] = _creation(f"""
             CREATE (owner:Edition)
             WITH owner UNWIND [1, 2] AS copy
@@ -573,7 +573,7 @@ def _catalog_integrity_cases() -> dict[str, str]:
     cases["enforce_edition_has_segmentation_when_5_max_zero"] = _creation("""
         MERGE (diplomatic:EditionType {name: 'diplomatic'})
         CREATE (owner:Edition)-[:HAS_TYPE]->(diplomatic),
-               (owner)-[:HAS_SEGMENTATION]->(:Segmentation {type: 'source'}),
+               (owner)-[:HAS_SEGMENTATION]->(:Segmentation {type: 'display'}),
                (owner)-[:HAS_SEGMENTATION]->(:Segmentation {type: 'subtitle'})
     """, nodes="[owner]")
     for edge, other, index in [

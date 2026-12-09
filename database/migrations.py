@@ -54,12 +54,12 @@ AUDITS: dict[str, LiteralString] = {
            OR any(i IN range(1, size(segments) - 1) WHERE segments[i - 1].end <> segments[i].start)
         RETURN coalesce(segmentation.id, elementId(segmentation)) AS violating_id
     """,
-    # Subtitle references add ':<n>' to their source segment's reference, so a critical edition's source
+    # Subtitle references add ':<n>' to their display segment's reference, so a critical edition's display
     # reference cannot contain ':'. Only critical editions have subtitles.
-    "source_reference_separator": """
+    "display_reference_separator": """
         MATCH (:EditionType {name: 'critical'})<-[:HAS_TYPE]-(:Edition)-[:HAS_SEGMENTATION]->(segmentation:Segmentation)
               <-[:SEGMENT_OF]-(segment:Segment)
-        WHERE coalesce(segmentation.type, 'source') = 'source' AND segment.reference CONTAINS ':'
+        WHERE coalesce(segmentation.type, 'display') = 'display' AND segment.reference CONTAINS ':'
         RETURN coalesce(segment.id, elementId(segment)) AS violating_id
     """,
     "empty_pagination": """
@@ -120,10 +120,10 @@ _RECORDING_REPAIRS = {
     },
 }
 
-# Segmentations from before segmentation types follow the source text; `migrate` marks them `source`.
+# Segmentations from before segmentation types are the ones readers see; `migrate` marks them `display`.
 _SEGMENTATION_REPAIRS = {"enforce_segmentation_type_property": "node:Segmentation AND node.type IS NULL"}
 TYPE_SEGMENTATIONS_QUERY: LiteralString = """
-    MATCH (s:Segmentation) WHERE s.type IS NULL SET s.type = 'source' RETURN count(s) AS typed
+    MATCH (s:Segmentation) WHERE s.type IS NULL SET s.type = 'display' RETURN count(s) AS typed
 """
 
 # A legacy recording was both performance and file, attached to one edition. Its performance metadata
@@ -239,14 +239,14 @@ async def upgrade_recordings(driver: AsyncDriver, database: str) -> int:
 
 
 async def type_segmentations(driver: AsyncDriver, database: str) -> int:
-    """Mark segmentations from before segmentation types as source; return how many changed.
+    """Mark segmentations from before segmentation types as display; return how many changed.
 
     Run it after the current triggers are installed: from then on a segmentation written without a type is
     rejected, so none created by the code still serving can stay untyped.
     """
     records, _, _ = await driver.execute_query(TYPE_SEGMENTATIONS_QUERY, database_=database)
     typed = records[0]["typed"]
-    logger.info("Marked %d untyped segmentation(s) as source", typed)
+    logger.info("Marked %d untyped segmentation(s) as display", typed)
     return typed
 
 

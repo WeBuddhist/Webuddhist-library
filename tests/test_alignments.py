@@ -330,11 +330,11 @@ def _pairs(*pairs: tuple[str, str]) -> dict:
 
 
 async def _subtitled_edition(client, test_database, title: str) -> tuple[str, dict[str, str]]:
-    """A critical edition with source segments 1, 2 and subtitle segments 1:1, 1:2, 2:1; returns segment ids by reference."""
+    """A critical edition with display segments 1, 2 and subtitle segments 1:1, 1:2, 2:1; returns segment ids by reference."""
     person_id = await _create_person(test_database)
     text_id = await _create_text(test_database, person_id, title)
     segmentations = {
-        "source": [("1", 0, 5), ("2", 5, 10)],
+        "display": [("1", 0, 5), ("2", 5, 10)],
         "subtitle": [("1:1", 0, 3), ("1:2", 3, 5), ("2:1", 5, 10)],
     }
     bodies = {
@@ -346,7 +346,7 @@ async def _subtitled_edition(client, test_database, title: str) -> tuple[str, di
         json={
             "content": "0123456789",
             "metadata": {"type": "critical", "source": "Alignment Test Source"},
-            "segmentation": bodies["source"],
+            "segmentation": bodies["display"],
         },
     )
     assert response.status_code == 201, response.json()
@@ -368,7 +368,7 @@ def _references(response) -> list[tuple[str, str]]:
 
 @pytest.mark.asyncio(loop_scope="session")
 class TestSubtitleAlignments:
-    """Source and subtitle segments align only within their own type, and each type's alignment stands alone."""
+    """Display and subtitle segments align only within their own type, and each type's alignment stands alone."""
 
     async def _pair(self, client, test_database) -> tuple[str, str, dict[str, str], dict[str, str], str]:
         root_id, root_ids = await _subtitled_edition(client, test_database, "Subtitle Alignment Root")
@@ -389,7 +389,7 @@ class TestSubtitleAlignments:
         root_segmentation = await client.get(f"/v2/editions/{root_id}/segmentation", params={"type": "subtitle"})
         assert subtitles.json()["items"][0]["source_segment"]["segmentation_id"] == root_segmentation.json()["id"]
         for edition_id in (root_id, translation_id):
-            for segmentation_type in ("source", "subtitle"):
+            for segmentation_type in ("display", "subtitle"):
                 response = await client.get(f"/v2/editions/{edition_id}/alignments", params={"type": segmentation_type})
                 assert response.status_code == 200
                 assert [(row["aligned_edition_id"], row["target_edition_id"]) for row in response.json()] == [
@@ -407,7 +407,7 @@ class TestSubtitleAlignments:
     @pytest.mark.parametrize(("segmentation_type", "pair", "side"), [
         ("subtitle", ("1", "1:1"), "source"),
         ("subtitle", ("1:1", "1"), "target"),
-        ("source", ("1:1", "1"), "source"),
+        ("display", ("1:1", "1"), "source"),
     ])
     async def test_references_resolve_only_in_the_requested_segmentation(
         self, client, test_database, segmentation_type, pair, side
@@ -436,7 +436,7 @@ class TestSubtitleAlignments:
         assert _references(await client.get(path, params={"type": "subtitle"})) == []
         assert _references(await client.get(path)) == [("1", "1"), ("2", "2")]
 
-    async def test_requests_without_a_type_use_the_source_segmentation(self, client, test_database):
+    async def test_requests_without_a_type_use_the_display_segmentation(self, client, test_database):
         root_id, translation_id, _, _, path = await self._pair(client, test_database)
         subtitle_partner_id, _ = await _subtitled_edition(client, test_database, "Subtitle Only Partner")
         response = await client.put(
@@ -446,7 +446,7 @@ class TestSubtitleAlignments:
         )
         assert response.status_code == 204
 
-        assert (await client.get(f"/v2/editions/{root_id}/segmentation")).json()["type"] == "source"
+        assert (await client.get(f"/v2/editions/{root_id}/segmentation")).json()["type"] == "display"
         segments = await client.get(f"/v2/editions/{root_id}/segmentation/segments")
         assert [segment["reference"] for segment in segments.json()["items"]] == ["1", "2"]
         assert _references(await client.get(path)) == [("1", "1"), ("2", "2")]

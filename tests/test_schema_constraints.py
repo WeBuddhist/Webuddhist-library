@@ -72,7 +72,7 @@ async def test_migration_exempts_only_recording_fields_and_links_it_repairs(test
         await tx.rollback()
 
 
-async def test_migration_audits_separators_in_source_references(test_database):
+async def test_migration_audits_separators_in_display_references(test_database):
     db = test_database
     _, _, _, edition_id = await create_test_edition(db)
     segment, = await db.query("""
@@ -80,10 +80,10 @@ async def test_migration_audits_separators_in_source_references(test_database):
         SET s.reference = '1:a'
         RETURN s.id AS id
     """, id=edition_id, write=True)
-    assert await migrations.audit_schema(db._driver, db._database) == {"source_reference_separator": [segment["id"]]}
+    assert await migrations.audit_schema(db._driver, db._database) == {"display_reference_separator": [segment["id"]]}
 
 
-async def test_migration_marks_untyped_segmentations_as_source(test_database):
+async def test_migration_marks_untyped_segmentations_as_display(test_database):
     db = test_database
     _, _, _, edition_id = await create_test_edition(db)
     async with db.get_session() as session, await session.begin_transaction() as tx:
@@ -96,10 +96,10 @@ async def test_migration_marks_untyped_segmentations_as_source(test_database):
         typed = await (await tx.run(migrations.TYPE_SEGMENTATIONS_QUERY)).single()
         assert typed["typed"] == 1
         await tx.commit()
-    assert (await segmentation.get_by_edition(db, edition_id)).type == SegmentationType.SOURCE
+    assert (await segmentation.get_by_edition(db, edition_id)).type == SegmentationType.DISPLAY
 
 
-async def test_schema_install_marks_untyped_segmentations_as_source_after_the_triggers(
+async def test_schema_install_marks_untyped_segmentations_as_display_after_the_triggers(
     test_database, _neo4j_container, monkeypatch
 ):
     from config import Settings
@@ -121,7 +121,7 @@ async def test_schema_install_marks_untyped_segmentations_as_source_after_the_tr
         await install_neo4j_schema.main(list(install_neo4j_schema.STEPS))
     finally:
         await neo4j_triggers.install_triggers(db._driver, db._database)
-    assert (await segmentation.get_by_edition(db, edition_id)).type == SegmentationType.SOURCE
+    assert (await segmentation.get_by_edition(db, edition_id)).type == SegmentationType.DISPLAY
 
 
 def contend_before(monkeypatch, target, method):

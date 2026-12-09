@@ -26,7 +26,7 @@ async def replace_edition_pair_alignments(
     target_edition_id: Annotated[str, Path(description="The target edition ID")],
     data: EditionAlignmentInput,
     db: DatabaseDep,
-    segmentation_type: SegmentationTypeQuery = SegmentationType.SOURCE,
+    segmentation_type: SegmentationTypeQuery = SegmentationType.DISPLAY,
 ) -> None:
     await alignment.replace(db, source_edition_id, target_edition_id, data, segmentation_type)
 
@@ -66,6 +66,6 @@ async def delete_edition_pair_alignments(
     source_edition_id: Annotated[str, Path(description="The source edition ID")],
     target_edition_id: Annotated[str, Path(description="The target edition ID")],
     db: DatabaseDep,
-    segmentation_type: SegmentationTypeQuery = SegmentationType.SOURCE,
+    segmentation_type: SegmentationTypeQuery = SegmentationType.DISPLAY,
 ) -> None:
     await alignment.delete(db, source_edition_id, target_edition_id, segmentation_type)

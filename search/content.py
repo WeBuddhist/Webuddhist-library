@@ -51,7 +51,7 @@ class ContentSearchService:
         async def eligibility(tx: AsyncManagedTransaction) -> bool:
             result = await tx.run(
                 """
-                RETURN EXISTS { (:Edition {id: $id})-[:HAS_SEGMENTATION]->(:Segmentation {type: 'source'})
+                RETURN EXISTS { (:Edition {id: $id})-[:HAS_SEGMENTATION]->(:Segmentation {type: 'display'})
                                 <-[:SEGMENT_OF]-(:Segment)<-[:SPAN_OF]-(:Span) } AS eligible
             """,
                 id=edition_id,
@@ -237,7 +237,7 @@ async def _join_segments(db: Database, candidates: Sequence[dict]) -> list[Conte
             MATCH (e:Edition {id: row.edition, content_key: row.key})
             WITH collect({i: row.i, edition: e.id, revision: e.revision, start: row.start, end: row.end}) AS snapshots
             UNWIND snapshots AS snapshot
-            MATCH (:Edition {id: snapshot.edition})-[:HAS_SEGMENTATION]->(:Segmentation {type: 'source'})
+            MATCH (:Edition {id: snapshot.edition})-[:HAS_SEGMENTATION]->(:Segmentation {type: 'display'})
                   <-[:SEGMENT_OF]-(s:Segment)<-[:SPAN_OF]-(span:Span)
             WHERE (span.start < snapshot.end AND span.end > snapshot.start) OR
                   (span.start = span.end AND span.start >= snapshot.start AND span.start < snapshot.end)

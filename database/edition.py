@@ -188,7 +188,7 @@ async def get(tx: AsyncManagedTransaction, edition_id: str) -> EditionOutput:
 
 @reading
 async def get_related(
-    tx: AsyncManagedTransaction, edition_id: str, segmentation_type: SegmentationType = SegmentationType.SOURCE
+    tx: AsyncManagedTransaction, edition_id: str, segmentation_type: SegmentationType = SegmentationType.DISPLAY
 ) -> list[EditionOutput]:
     """Find all editions related through alignments of one segmentation type or through text relationships."""
     return await fetch_all(

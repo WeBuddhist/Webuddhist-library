@@ -1,9 +1,9 @@
-"""Subtitle segments cut an edition's source segments into pieces short enough to show on screen.
+"""Subtitle segments cut an edition's display segments into pieces short enough to show on screen.
 
-Each subtitle segment lies inside one source segment and is named after it: `1-3:2` is the second piece of source
-segment `1-3`, and an unsplit segment becomes `1-3:1`. The pieces of a source segment are numbered from 1 in order
+Each subtitle segment lies inside one display segment and is named after it: `1-3:2` is the second piece of display
+segment `1-3`, and an unsplit segment becomes `1-3:1`. The pieces of a display segment are numbered from 1 in order
 and together cover it exactly, end to end without gaps or overlaps, so the subtitles cover the same text as the
-source segmentation.
+display segmentation.
 """
 
 from bisect import bisect_left, bisect_right
@@ -18,8 +18,8 @@ MAX_REPORTED = 100
 
 
 @dataclass(frozen=True)
-class SourceSegment:
-    """Where a source segment lies: from its first line's start to its last line's end."""
+class DisplaySegment:
+    """Where a display segment lies: from its first line's start to its last line's end."""
 
     id: str
     reference: str | None
@@ -29,25 +29,25 @@ class SourceSegment:
 
 @dataclass(frozen=True)
 class SubtitleError:
-    """One mismatch; `index` is the subtitle segment's position in the request, or None for a source segment."""
+    """One mismatch; `index` is the subtitle segment's position in the request, or None for a display segment."""
 
     index: int | None
     detail: str
 
 
-def _label(segment: SourceSegment) -> str:
+def _label(segment: DisplaySegment) -> str:
     return f"'{segment.reference}'" if segment.reference else f"at [{segment.start},{segment.end})"
 
 
 def subtitle_errors(
-    sources: Sequence[SourceSegment], subtitles: Sequence[SegmentInput | SegmentOutput]
+    displays: Sequence[DisplaySegment], subtitles: Sequence[SegmentInput | SegmentOutput]
 ) -> list[SubtitleError]:
-    """Check subtitle segments against the edition's source segments, both in text order.
+    """Check subtitle segments against the edition's display segments, both in text order.
 
-    A piece that crosses source boundaries is reported once; the source segments it overlaps are not also reported
+    A piece that crosses display boundaries is reported once; the display segments it overlaps are not also reported
     as uncovered.
     """
-    parents = [segment for segment in sources if segment.start < segment.end]
+    parents = [segment for segment in displays if segment.start < segment.end]
     starts = [segment.start for segment in parents]
     pieces: dict[str, list[SegmentInput | SegmentOutput]] = {}
     overlapped: set[str] = set()
@@ -63,13 +63,13 @@ def subtitle_errors(
             last = bisect_left(starts, span.end) - 1
             overlapped.update(segment.id for segment in parents[max(first, 0) : last + 1])
             errors.append(
-                SubtitleError(index, f"[{span.start},{span.end}) does not lie inside a single source segment")
+                SubtitleError(index, f"[{span.start},{span.end}) does not lie inside a single display segment")
             )
             continue
         siblings = pieces.setdefault(parent.id, [])
         siblings.append(subtitle)
         if parent.reference is None:
-            errors.append(SubtitleError(index, f"The source segment {_label(parent)} it lies in has no reference"))
+            errors.append(SubtitleError(index, f"The display segment {_label(parent)} it lies in has no reference"))
             continue
         expected = f"{parent.reference}{SEPARATOR}{len(siblings)}"
         if subtitle.reference != expected:
@@ -80,20 +80,22 @@ def subtitle_errors(
             continue
         covered = pieces.get(parent.id)
         if not covered:
-            errors.append(SubtitleError(None, f"Source segment {_label(parent)} has no subtitle segment"))
+            errors.append(SubtitleError(None, f"Display segment {_label(parent)} has no subtitle segment"))
         elif covered[0].span.start != parent.start or covered[-1].span.end != parent.end:
-            errors.append(SubtitleError(None, f"Subtitle segments do not cover all of source segment {_label(parent)}"))
+            errors.append(
+                SubtitleError(None, f"Subtitle segments do not cover all of display segment {_label(parent)}")
+            )
         elif any(after.span.start != before.span.end for before, after in pairwise(covered)):
             errors.append(
-                SubtitleError(None, f"Subtitle segments of source segment {_label(parent)} overlap or leave a gap")
+                SubtitleError(None, f"Subtitle segments of display segment {_label(parent)} overlap or leave a gap")
             )
     return errors
 
 
-def source_reference_errors(segments: Sequence[SegmentInput]) -> list[SubtitleError]:
-    """A critical edition's source references cannot contain the separator that subtitle references add."""
+def display_reference_errors(segments: Sequence[SegmentInput]) -> list[SubtitleError]:
+    """A critical edition's display references cannot contain the separator that subtitle references add."""
     return [
-        SubtitleError(index, f"Source reference '{segment.reference}' cannot contain '{SEPARATOR}'")
+        SubtitleError(index, f"Display reference '{segment.reference}' cannot contain '{SEPARATOR}'")
         for index, segment in enumerate(segments)
         if segment.reference and SEPARATOR in segment.reference
     ]

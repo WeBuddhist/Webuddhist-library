@@ -20,11 +20,11 @@ class AnnotationSegmentsPaginationParams(PaginationParams):
     limit: int = Field(default=500, ge=1, le=500, description="Maximum number of segments to return")
 
 
-SEGMENTATION_TYPE_DESCRIPTION = "Which of the edition's segmentations: `source` (default) or `subtitle`"
+SEGMENTATION_TYPE_DESCRIPTION = "Which of the edition's segmentations: `display` (default) or `subtitle`"
 
 
 class SegmentationSegmentsParams(AnnotationSegmentsPaginationParams):
-    type: SegmentationType = Field(default=SegmentationType.SOURCE, description=SEGMENTATION_TYPE_DESCRIPTION)
+    type: SegmentationType = Field(default=SegmentationType.DISPLAY, description=SEGMENTATION_TYPE_DESCRIPTION)
 
 
 class TextFacetFilter(OpenPechaModel):

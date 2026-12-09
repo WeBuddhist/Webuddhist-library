@@ -78,7 +78,7 @@ async def _patch(client, edition_id: str, operation: dict):
     return await client.patch(f"/v2/editions/{edition_id}/content", json=operation)
 
 
-async def test_excerpt_reads_only_the_source_segmentation(client, test_database):
+async def test_excerpt_reads_only_the_display_segmentation(client, test_database):
     _, source, _, edition = await _part(client, test_database)
     await test_database.query("""
         MATCH (:Edition {id: $id})-[:HAS_SEGMENTATION]->()<-[:SEGMENT_OF]-(s:Segment)<-[:SPAN_OF]-(line:Span)
@@ -96,7 +96,7 @@ async def test_excerpt_reads_only_the_source_segmentation(client, test_database)
     for path in ("segmentation", "segmentation/segments"):
         response = await client.get(f"/v2/editions/{edition}/{path}", params={"type": "subtitle"})
         assert response.status_code == 404
-        assert "reads only its source edition's source segmentation" in response.json()["detail"]
+        assert "reads only its source edition's display segmentation" in response.json()["detail"]
     response = await client.post(f"/v2/editions/{edition}/segmentation", params={"type": "subtitle"}, json=subtitles)
     assert response.status_code == 409
 
@@ -125,12 +125,12 @@ async def test_part_text_reads_through_its_excerpt(client, test_database):
     assert await _content(client, edition) == "Two. "
     assert await _content(client, edition, span_start=1, span_end=3) == "wo"
 
-    source_segments = await _segments(client, source)
+    display_segments = await _segments(client, source)
     segments = await _segments(client, edition)
-    assert [segment["id"] for segment in segments] == [source_segments[1]["id"]]
+    assert [segment["id"] for segment in segments] == [display_segments[1]["id"]]
     assert _lines(segments) == [(0, 5)]
     segmentation = (await client.get(f"/v2/editions/{edition}/segmentation")).json()
-    assert segmentation == {"id": edition, "edition_id": edition, "text_id": part, "type": "source"}
+    assert segmentation == {"id": edition, "edition_id": edition, "text_id": part, "type": "display"}
 
     tocs = (await client.get(f"/v2/editions/{edition}/table-of-contents")).json()
     assert [(toc["edition_id"], toc["text_id"]) for toc in tocs] == [(edition, part)]

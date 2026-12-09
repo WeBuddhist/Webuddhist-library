@@ -90,7 +90,7 @@ async def replace(
     source_edition_id: str,
     target_edition_id: str,
     alignment: EditionAlignmentInput,
-    segmentation_type: SegmentationType = SegmentationType.SOURCE,
+    segmentation_type: SegmentationType = SegmentationType.DISPLAY,
 ) -> None:
     """Replace the alignments between the two editions' segmentations of one type; the other type is untouched."""
     for edition_id in sorted({source_edition_id, target_edition_id}):
@@ -116,7 +116,7 @@ async def delete(
     tx: AsyncManagedTransaction,
     source_edition_id: str,
     target_edition_id: str,
-    segmentation_type: SegmentationType = SegmentationType.SOURCE,
+    segmentation_type: SegmentationType = SegmentationType.DISPLAY,
 ) -> None:
     for edition_id in sorted({source_edition_id, target_edition_id}):
         await touch_edition(tx, edition_id)
@@ -176,7 +176,7 @@ async def get(
     offset: int,
     limit: int,
     application: str | None = None,
-    segmentation_type: SegmentationType = SegmentationType.SOURCE,
+    segmentation_type: SegmentationType = SegmentationType.DISPLAY,
 ) -> list[EditionAlignmentPairOutput]:
     async def read(tx: AsyncManagedTransaction) -> list[EditionAlignmentPairOutput]:
         if target_edition_id != source_edition_id:
@@ -199,7 +199,7 @@ async def get(
 
 
 async def get_all_for_edition(
-    db: Database, edition_id: str, segmentation_type: SegmentationType = SegmentationType.SOURCE
+    db: Database, edition_id: str, segmentation_type: SegmentationType = SegmentationType.DISPLAY
 ) -> list[EditionAlignmentOutput]:
     return await db.read(
         read_value,

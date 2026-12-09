@@ -87,7 +87,7 @@ async def _find_by_spans(
     tx: AsyncManagedTransaction,
     edition_id: str,
     spans: list[tuple[int, int]],
-    segmentation_type: SegmentationType = SegmentationType.SOURCE,
+    segmentation_type: SegmentationType = SegmentationType.DISPLAY,
 ) -> list[str]:
     result = await tx.run(FIND_BY_SPANS_QUERY, edition_id=edition_id, spans=spans, type=segmentation_type)
     return await result.value("segment_id")
@@ -154,11 +154,11 @@ async def get_related_by_spans(
     offset: int = 0,
     limit: int = 20,
     filters: RelatedSegmentsFilter | None = None,
-    segmentation_type: SegmentationType = SegmentationType.SOURCE,
+    segmentation_type: SegmentationType = SegmentationType.DISPLAY,
 ) -> list[SegmentWithContextOutput]:
     """Traverse direct segment alignments from an edition+spans and return paged segments.
 
-    The spans select segments of one segmentation type, so source and subtitle segments are never mixed.
+    The spans select segments of one segmentation type, so display and subtitle segments are never mixed.
     """
     filters = filters or RelatedSegmentsFilter()
     revisions: dict[str, int] = {}

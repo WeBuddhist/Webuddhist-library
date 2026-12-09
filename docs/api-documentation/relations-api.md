@@ -65,7 +65,7 @@ GET /v2/editions/{edition_id}/related
 
 This returns editions aligned with this edition, plus editions of texts that are translations or commentaries of this edition's text, or that it translates or comments on.
 
-`type` (`source` or `subtitle`, default `source`) chooses which alignments count, so without it an edition aligned only through subtitle segments is left out. Editions of related texts are returned whatever the type. See [editions-api.md](editions-api.md#related-editions).
+`type` (`display` or `subtitle`, default `display`) chooses which alignments count, so without it an edition aligned only through subtitle segments is left out. Editions of related texts are returned whatever the type. See [editions-api.md](editions-api.md#related-editions).
 
 ## Developer Notes
 

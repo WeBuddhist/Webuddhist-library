@@ -278,7 +278,7 @@ class TestDeleteSegmentation(TestAnnotationsEndpoints):
         assert response.json()["items"] == []
 
 
-SOURCE_SEGMENTS = {"segments": [
+DISPLAY_SEGMENTS = {"segments": [
     {"reference": "1-1", "lines": [{"start": 0, "end": 5}]},
     {"reference": "1-2", "lines": [{"start": 5, "end": 10}]},
 ]}
@@ -290,7 +290,7 @@ SUBTITLE_SEGMENTS = {"segments": [
 
 
 class TestSegmentationTypes(TestAnnotationsEndpoints):
-    """An edition has at most one source segmentation; a critical edition can also have one subtitle segmentation."""
+    """An edition has at most one display segmentation; a critical edition can also have one subtitle segmentation."""
 
     async def _edition(
         self,
@@ -306,7 +306,7 @@ class TestSegmentationTypes(TestAnnotationsEndpoints):
     async def _with_subtitles(self, client, test_database, test_person_data) -> str:
         edition_id = await self._edition(test_database, test_person_data)
         url = f"/v2/editions/{edition_id}/segmentation"
-        assert (await client.post(url, json=SOURCE_SEGMENTS)).status_code == 201
+        assert (await client.post(url, json=DISPLAY_SEGMENTS)).status_code == 201
         assert (await client.post(url, params={"type": "subtitle"}, json=SUBTITLE_SEGMENTS)).status_code == 201
         return edition_id
 
@@ -314,7 +314,7 @@ class TestSegmentationTypes(TestAnnotationsEndpoints):
     async def test_only_critical_editions_have_subtitles(self, client, test_database, test_person_data, edition_type):
         edition_id = await self._edition(test_database, test_person_data, edition_type=edition_type)
         url = f"/v2/editions/{edition_id}/segmentation"
-        assert (await client.post(url, json=SOURCE_SEGMENTS)).status_code == 201
+        assert (await client.post(url, json=DISPLAY_SEGMENTS)).status_code == 201
         response = await client.post(url, params={"type": "subtitle"}, json=SUBTITLE_SEGMENTS)
         assert response.status_code == 409
         assert "only critical editions have a subtitle segmentation" in response.json()["detail"]
@@ -328,22 +328,22 @@ class TestSegmentationTypes(TestAnnotationsEndpoints):
         edition_id = await self._with_subtitles(client, test_database, test_person_data)
         response = await client.get(f"/v2/editions/{edition_id}/segmentation", params={"unused": "1"})
         assert response.status_code == 200
-        assert response.json()["type"] == "source"
+        assert response.json()["type"] == "display"
 
     async def test_deleting_a_missing_subtitle_segmentation_succeeds(self, client, test_database, test_person_data):
         edition_id = await self._edition(test_database, test_person_data)
         url = f"/v2/editions/{edition_id}/segmentation"
-        await client.post(url, json=SOURCE_SEGMENTS)
+        await client.post(url, json=DISPLAY_SEGMENTS)
         assert (await client.delete(url, params={"type": "subtitle"})).status_code == 204
         assert (await client.get(url)).status_code == 200
 
     @pytest.mark.parametrize(("changed", "rule"), [
         ("subtitle", "enforce_edition_has_segmentation_when_2_max_one"),
-        ("source", "enforce_edition_has_segmentation_when_3_max_one"),
+        ("display", "enforce_edition_has_segmentation_when_3_max_one"),
     ])
     async def test_changing_a_type_in_place_is_rejected(self, client, test_database, test_person_data, changed, rule):
         edition_id = await self._with_subtitles(client, test_database, test_person_data)
-        other = "source" if changed == "subtitle" else "subtitle"
+        other = "display" if changed == "subtitle" else "subtitle"
         async with test_database.get_session() as session:
             with pytest.raises(ClientError, match=rule):
                 await (await session.run(
@@ -353,7 +353,7 @@ class TestSegmentationTypes(TestAnnotationsEndpoints):
 
     async def test_concurrent_subtitle_adds_create_one(self, test_database, test_person_data, monkeypatch):
         edition_id = await self._edition(test_database, test_person_data)
-        await segmentation_database.add(test_database, edition_id, SegmentationInput.model_validate(SOURCE_SEGMENTS))
+        await segmentation_database.add(test_database, edition_id, SegmentationInput.model_validate(DISPLAY_SEGMENTS))
         contend_before(monkeypatch, segmentation_database, "touch_edition")
         subtitles = SegmentationInput.model_validate(SUBTITLE_SEGMENTS)
         results = await asyncio.gather(
@@ -364,11 +364,11 @@ class TestSegmentationTypes(TestAnnotationsEndpoints):
         [error] = [result for result in results if isinstance(result, Exception)]
         assert isinstance(error, DataConflictError) and "already has a subtitle segmentation" in str(error), results
 
-    async def test_subtitle_add_racing_source_delete_never_leaves_a_subtitle_alone(
+    async def test_subtitle_add_racing_display_delete_never_leaves_a_subtitle_alone(
         self, test_database, test_person_data, monkeypatch
     ):
         edition_id = await self._edition(test_database, test_person_data)
-        await segmentation_database.add(test_database, edition_id, SegmentationInput.model_validate(SOURCE_SEGMENTS))
+        await segmentation_database.add(test_database, edition_id, SegmentationInput.model_validate(DISPLAY_SEGMENTS))
         contend_before(monkeypatch, segmentation_database, "touch_edition")
         results = await asyncio.gather(
             segmentation_database.add(
@@ -383,7 +383,7 @@ class TestSegmentationTypes(TestAnnotationsEndpoints):
             "MATCH (:Edition {id: $id})-[:HAS_SEGMENTATION]->(s:Segmentation) RETURN collect(s.type) AS types",
             id=edition_id,
         )
-        assert sorted(rows[0]["types"]) in (["source", "subtitle"], []), results
+        assert sorted(rows[0]["types"]) in (["display", "subtitle"], []), results
 
     async def test_deleting_subtitles_leaves_aligned_editions_untouched(self, client, test_database, test_person_data):
         person_id = await self._create_test_person(test_database, test_person_data)
@@ -399,7 +399,7 @@ class TestSegmentationTypes(TestAnnotationsEndpoints):
             "abcdefghij",
         )
         for edition_id in (source_id, target_id):
-            await client.post(f"/v2/editions/{edition_id}/segmentation", json=SOURCE_SEGMENTS)
+            await client.post(f"/v2/editions/{edition_id}/segmentation", json=DISPLAY_SEGMENTS)
         await client.post(f"/v2/editions/{source_id}/segmentation", params={"type": "subtitle"}, json=SUBTITLE_SEGMENTS)
         await client.put(
             f"/v2/editions/{source_id}/alignments/{target_id}",
@@ -412,9 +412,9 @@ class TestSegmentationTypes(TestAnnotationsEndpoints):
         assert (await client.delete(url)).status_code == 204
         assert (await test_database.read(read_state, target_id)).revision > before
 
-    async def test_source_and_subtitle_are_read_separately(self, client, test_database, test_person_data):
+    async def test_display_and_subtitle_are_read_separately(self, client, test_database, test_person_data):
         edition_id = await self._edition(test_database, test_person_data)
-        source = await client.post(f"/v2/editions/{edition_id}/segmentation", json=SOURCE_SEGMENTS)
+        source = await client.post(f"/v2/editions/{edition_id}/segmentation", json=DISPLAY_SEGMENTS)
         subtitle = await client.post(
             f"/v2/editions/{edition_id}/segmentation", params={"type": "subtitle"}, json=SUBTITLE_SEGMENTS
         )
@@ -422,42 +422,42 @@ class TestSegmentationTypes(TestAnnotationsEndpoints):
 
         for params, created, references in (
             ({}, source, ["1-1", "1-2"]),
-            ({"type": "source"}, source, ["1-1", "1-2"]),
+            ({"type": "display"}, source, ["1-1", "1-2"]),
             ({"type": "subtitle"}, subtitle, ["1-1:1", "1-1:2", "1-2:1"]),
         ):
             response = await client.get(f"/v2/editions/{edition_id}/segmentation", params=params)
             assert response.status_code == 200
             assert response.json()["id"] == created.json()["id"]
-            assert response.json()["type"] == params.get("type", "source")
+            assert response.json()["type"] == params.get("type", "display")
             segments = await client.get(f"/v2/editions/{edition_id}/segmentation/segments", params=params)
             assert [segment["reference"] for segment in segments.json()["items"]] == references
 
-    async def test_subtitle_needs_a_source_segmentation(self, client, test_database, test_person_data):
+    async def test_subtitle_needs_a_display_segmentation(self, client, test_database, test_person_data):
         edition_id = await self._edition(test_database, test_person_data)
         response = await client.post(
             f"/v2/editions/{edition_id}/segmentation", params={"type": "subtitle"}, json=SUBTITLE_SEGMENTS
         )
         assert response.status_code == 409
-        assert "needs a source segmentation" in response.json()["detail"]
+        assert "needs a display segmentation" in response.json()["detail"]
         assert (await client.get(f"/v2/editions/{edition_id}/segmentation", params={"type": "subtitle"})).status_code == 404
 
-    @pytest.mark.parametrize("segmentation_type", ["source", "subtitle"])
+    @pytest.mark.parametrize("segmentation_type", ["display", "subtitle"])
     async def test_one_segmentation_of_each_type(self, client, test_database, test_person_data, segmentation_type):
         edition_id = await self._edition(test_database, test_person_data)
-        await segmentation_database.add(test_database, edition_id, SegmentationInput.model_validate(SOURCE_SEGMENTS))
+        await segmentation_database.add(test_database, edition_id, SegmentationInput.model_validate(DISPLAY_SEGMENTS))
         url = f"/v2/editions/{edition_id}/segmentation"
         params = {"type": segmentation_type}
-        segments = SUBTITLE_SEGMENTS if segmentation_type == "subtitle" else SOURCE_SEGMENTS
+        segments = SUBTITLE_SEGMENTS if segmentation_type == "subtitle" else DISPLAY_SEGMENTS
         if segmentation_type == "subtitle":
             assert (await client.post(url, params=params, json=segments)).status_code == 201
         response = await client.post(url, params=params, json=segments)
         assert response.status_code == 409
         assert f"already has a {segmentation_type} segmentation" in response.json()["detail"]
 
-    async def test_subtitles_must_cut_the_source_segments(self, client, test_database, test_person_data):
+    async def test_subtitles_must_cut_the_display_segments(self, client, test_database, test_person_data):
         edition_id = await self._edition(test_database, test_person_data)
         url = f"/v2/editions/{edition_id}/segmentation"
-        await client.post(url, json=SOURCE_SEGMENTS)
+        await client.post(url, json=DISPLAY_SEGMENTS)
         subtitles = {"segments": [
             {"reference": "1-1:1", "lines": [{"start": 0, "end": 2}]},
             {"reference": "1-1:3", "lines": [{"start": 2, "end": 7}]},
@@ -466,9 +466,9 @@ class TestSegmentationTypes(TestAnnotationsEndpoints):
         response = await client.post(url, params={"type": "subtitle"}, json=subtitles)
         assert response.status_code == 422
         body = response.json()
-        assert body["detail"] == "Subtitle segments do not match the source segmentation: [2,7) does not lie inside a single source segment"
+        assert body["detail"] == "Subtitle segments do not match the display segmentation: [2,7) does not lie inside a single display segment"
         assert body["errors"] == [
-            {"detail": "[2,7) does not lie inside a single source segment", "pointer": "#/body/segments/1"},
+            {"detail": "[2,7) does not lie inside a single display segment", "pointer": "#/body/segments/1"},
         ]
         assert (await client.get(url, params={"type": "subtitle"})).status_code == 404
 
@@ -486,7 +486,7 @@ class TestSegmentationTypes(TestAnnotationsEndpoints):
         assert errors[0] == {"detail": "Reference must be '1:1', found '2:1'", "pointer": "#/body/segments/0"}
         assert errors[-1] == {"detail": "50 more problems not listed", "pointer": "#/body"}
 
-    async def test_subtitles_need_referenced_source_segments(self, client, test_database, test_person_data):
+    async def test_subtitles_need_referenced_display_segments(self, client, test_database, test_person_data):
         edition_id = await self._edition(test_database, test_person_data)
         url = f"/v2/editions/{edition_id}/segmentation"
         await client.post(url, json={"segments": [{"lines": [{"start": 0, "end": 10}]}]})
@@ -495,27 +495,27 @@ class TestSegmentationTypes(TestAnnotationsEndpoints):
         )
         assert response.status_code == 422
         assert response.json()["errors"] == [
-            {"detail": "The source segment at [0,10) it lies in has no reference", "pointer": "#/body/segments/0"}
+            {"detail": "The display segment at [0,10) it lies in has no reference", "pointer": "#/body/segments/0"}
         ]
 
-    async def test_source_references_cannot_contain_the_separator(self, client, test_database, test_person_data):
+    async def test_display_references_cannot_contain_the_separator(self, client, test_database, test_person_data):
         edition_id = await self._edition(test_database, test_person_data)
         response = await client.post(f"/v2/editions/{edition_id}/segmentation", json=SUBTITLE_SEGMENTS)
         assert response.status_code == 422
         assert [error["pointer"] for error in response.json()["errors"]] == [
             "#/body/segments/0", "#/body/segments/1", "#/body/segments/2"
         ]
-        assert "Source reference '1-1:1' cannot contain ':'" in response.json()["detail"]
+        assert "Display reference '1-1:1' cannot contain ':'" in response.json()["detail"]
 
     async def test_other_editions_may_use_the_separator_in_references(self, client, test_database, test_person_data):
         edition_id = await self._edition(test_database, test_person_data, edition_type=EditionType.DIPLOMATIC)
         response = await client.post(f"/v2/editions/{edition_id}/segmentation", json=SUBTITLE_SEGMENTS)
         assert response.status_code == 201
 
-    async def test_source_stays_while_a_subtitle_depends_on_it(self, client, test_database, test_person_data):
+    async def test_display_stays_while_a_subtitle_depends_on_it(self, client, test_database, test_person_data):
         edition_id = await self._edition(test_database, test_person_data)
         url = f"/v2/editions/{edition_id}/segmentation"
-        await client.post(url, json=SOURCE_SEGMENTS)
+        await client.post(url, json=DISPLAY_SEGMENTS)
         await client.post(url, params={"type": "subtitle"}, json=SUBTITLE_SEGMENTS)
 
         response = await client.delete(url)
@@ -531,14 +531,14 @@ class TestSegmentationTypes(TestAnnotationsEndpoints):
 
     async def test_database_rejects_a_subtitle_without_source(self, test_database, test_person_data):
         edition_id = await self._edition(test_database, test_person_data)
-        await segmentation_database.add(test_database, edition_id, SegmentationInput.model_validate(SOURCE_SEGMENTS))
+        await segmentation_database.add(test_database, edition_id, SegmentationInput.model_validate(DISPLAY_SEGMENTS))
         await segmentation_database.add(
             test_database, edition_id, SegmentationInput.model_validate(SUBTITLE_SEGMENTS), SegmentationType.SUBTITLE
         )
         async with test_database.get_session() as session:
             with pytest.raises(ClientError, match="enforce_edition_has_segmentation_when_4"):
                 await (await session.run("""
-                    MATCH (:Edition {id: $id})-[:HAS_SEGMENTATION]->(s:Segmentation {type: 'source'})
+                    MATCH (:Edition {id: $id})-[:HAS_SEGMENTATION]->(s:Segmentation {type: 'display'})
                     OPTIONAL MATCH (segment:Segment)-[:SEGMENT_OF]->(s)
                     OPTIONAL MATCH (span:Span)-[:SPAN_OF]->(segment)
                     DETACH DELETE span, segment, s
@@ -547,7 +547,7 @@ class TestSegmentationTypes(TestAnnotationsEndpoints):
     async def test_deleting_the_edition_removes_both_segmentations(self, client, test_database, test_person_data):
         edition_id = await self._edition(test_database, test_person_data)
         url = f"/v2/editions/{edition_id}/segmentation"
-        await client.post(url, json=SOURCE_SEGMENTS)
+        await client.post(url, json=DISPLAY_SEGMENTS)
         await client.post(url, params={"type": "subtitle"}, json=SUBTITLE_SEGMENTS)
 
         await edition.delete(test_database, edition_id)
@@ -573,7 +573,7 @@ class TestSegmentationTypes(TestAnnotationsEndpoints):
         )
         target_id = await self._create_test_edition(test_database, target_text_id, "abcdefghij")
         for edition_id in (source_id, target_id):
-            await client.post(f"/v2/editions/{edition_id}/segmentation", json=SOURCE_SEGMENTS)
+            await client.post(f"/v2/editions/{edition_id}/segmentation", json=DISPLAY_SEGMENTS)
         await client.post(
             f"/v2/editions/{source_id}/segmentation", params={"type": "subtitle"}, json=SUBTITLE_SEGMENTS
         )
@@ -591,8 +591,8 @@ class TestSegmentationTypes(TestAnnotationsEndpoints):
             response = await client.get(f"/v2/segments/{segment['id']}/related")
             return [item["reference"] for item in response.json()["items"]]
 
-        assert await related("source", "1-1") == ["1-1"]
-        # The subtitle piece overlaps source segment 1-1 but must not reach its source alignments.
+        assert await related("display", "1-1") == ["1-1"]
+        # The subtitle piece overlaps display segment 1-1 but must not reach its display alignments.
         assert await related("subtitle", "1-1:1") == []
 
 

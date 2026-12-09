@@ -257,9 +257,9 @@ nodes:
           cardinality: 0
           description: "An excerpt edition cannot have its own segmentation."
         - target: Segmentation
-          when: {target: {properties: {type: source}}}
+          when: {target: {properties: {type: display}}}
           cardinality: "0..* -> 0..1"
-          description: "An edition can have at most one source segmentation."
+          description: "An edition can have at most one display segmentation."
         - target: Segmentation
           when: {target: {properties: {type: subtitle}}}
           cardinality: "0..* -> 0..1"
@@ -267,9 +267,9 @@ nodes:
         - target: Segmentation
           when:
             source: {has_outgoing: {HAS_SEGMENTATION: {target: {properties: {type: subtitle}}}}}
-            target: {properties: {type: source}}
+            target: {properties: {type: display}}
           cardinality: "0..* -> 1..*"
-          description: "An edition with a subtitle segmentation must also have a source segmentation."
+          description: "An edition with a subtitle segmentation must also have a display segmentation."
         - target: Segmentation
           when:
             source:

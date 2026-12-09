@@ -29,7 +29,7 @@ Every error response is an [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) pr
 - `status` repeats the HTTP status code.
 - `detail` is the human-readable message for this occurrence.
 
-Validation failures (422) add `errors`, one entry per failed field. For request input, `detail` repeats the first entry's message. An `OpenPechaError` can also list problems in `errors`; its `detail` is then a summary that ends with the first problem, as when a subtitle segmentation does not match the source segmentation.
+Validation failures (422) add `errors`, one entry per failed field. For request input, `detail` repeats the first entry's message. An `OpenPechaError` can also list problems in `errors`; its `detail` is then a summary that ends with the first problem, as when a subtitle segmentation does not match the display segmentation.
 
 ```json
 {

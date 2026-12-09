@@ -97,9 +97,9 @@ class AttributeType(StrEnum):
 
 
 class SegmentationType(StrEnum):
-    """How an edition is segmented: `source` follows the source text; `subtitle` cuts it to fit a screen."""
+    """How an edition is segmented: `display` is what readers see; `subtitle` cuts it to fit a screen."""
 
-    SOURCE = "source"
+    DISPLAY = "display"
     SUBTITLE = "subtitle"
 
 
