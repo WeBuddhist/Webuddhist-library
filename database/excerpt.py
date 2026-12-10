@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, LiteralString
 
 from database import span as span_database
+from database import transliteration
 from database.content_state import read_state, read_value
 from database.locking import lock_nodes
 from database.repository import fetch_all
@@ -171,6 +172,8 @@ async def add(tx: AsyncManagedTransaction, edition_id: str, text_id: str, excerp
     await lock_nodes(tx, "Edition", [source_id])
     named = await read_state(tx, excerpt_of.edition_id)
     source = await read_state(tx, source_id) if named.is_excerpt else named
+    if await transliteration.source_of(tx, source_id) is not None:
+        raise DataValidationError("An excerpt cannot use a transliteration as its source")
     if text_id in (named.text_id, source.text_id):
         raise DataValidationError("An excerpt edition must belong to another text than the edition it excerpts")
     whole = await (await tx.run(GET_WHOLE_QUERY, text_id=text_id)).single()

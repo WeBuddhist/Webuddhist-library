@@ -8,6 +8,7 @@ Editions are concrete versions of a text. The metadata lives in Neo4j and the ba
 - **Critical edition**: A scholarly edition. Must not include `bdrc`, and requires a `segmentation` annotation at creation.
 - **Collated edition**: Accepted by the metadata enum, but the create request does not enforce initial pagination or segmentation for this type.
 - **Excerpt edition** (`metadata.type = "excerpt"`): An edition made of ordered spans (character ranges) of one stored edition, given in `excerpt_of`, instead of its own content. It serves part of a larger text, for example one chapter or chapters 1 and 4, as a text with `part_of`, without copying words. Its content, segments, table of contents, notes, footnotes, marks and bibliographic metadata are read from the source edition, and content edits to it carry over automatically. It has no annotations of its own; recordings can follow it. See [Excerpt editions](#excerpt-editions).
+- **Transliteration edition** (`metadata.type = "transliteration"`): A stored rendering of the critical edition of the same text in another script, such as an organiser's own phonetics or a reviewed Chinese transliteration. It has its own content and segmentation; each segment carries the `reference` of the source segment it renders, one to one, with no alignment edges. Its language stays the text's language, and `metadata.script` gives the script as an ISO 15924 code. See [Transliteration editions](#transliteration-editions).
 - **Content operations**: Insert, delete, and replace operations update stored base text and adjust stored spans for annotations on the edition, including the cues of the recordings that follow it.
 - **Related editions**: Discovered from alignment and text relationship data.
 
@@ -40,11 +41,14 @@ Returns metadata for one edition.
     "bo": "འདི་སྐད་བདག་གིས།"
   },
   "alt_incipit_titles": null,
-  "excerpt_of": null
+  "excerpt_of": null,
+  "script": null,
+  "transliteration_of": null,
+  "transliterations": []
 }
 ```
 
-`excerpt_of` gives an excerpt edition's source as `{"edition_id", "spans"}`, with the spans in order and in the source edition's positions; it is `null` for other editions. `404` means the edition does not exist.
+`excerpt_of` gives an excerpt edition's source as `{"edition_id", "spans"}`, with the spans in order and in the source edition's positions; it is `null` for other editions. `script` and `transliteration_of` are set only on transliteration editions: `transliteration_of` is `{"edition_id", "stale"}`, where `stale` is `true` once the source edition's content has changed since the transliteration was made. `transliterations` lists the IDs of the transliteration editions that render this edition; it is empty for other editions. `404` means the edition does not exist.
 
 ## Get Edition Content
 
@@ -164,6 +168,7 @@ Error responses:
 - `404 Not Found`: Edition does not exist.
 - A recording that follows the edition blocks deletion with `409 Conflict`, even when it has no cues. [Delete the recording](recordings-api.md#delete-recording) first.
 - `409 Conflict`: An excerpt edition uses the edition. Delete the excerpt edition first. Deleting an excerpt edition removes only its spans, never its source edition.
+- `409 Conflict`: A transliteration edition renders the edition. Delete the transliteration first.
 - `401 Unauthorized`: Missing or invalid API key in deployed environments.
 
 ## List Editions for a Text
@@ -178,7 +183,7 @@ Optional query:
 
 | Query | Type | Description |
 |-------|------|-------------|
-| `edition_type` | `diplomatic`, `critical`, `collated`, or `excerpt` | Filters returned editions by type |
+| `edition_type` | `diplomatic`, `critical`, `collated`, `excerpt`, or `transliteration` | Filters returned editions by type |
 
 ```bash
 curl "https://dev.library.webuddhist.com/api/v2/texts/TXT123/editions?edition_type=diplomatic" \
@@ -320,6 +325,61 @@ Reads and writes:
   and edit the source edition; the changes show through. Recordings can follow an excerpt edition and their cues
   use its positions.
 - Content search indexes only editions with their own segmentation, so text served by excerpt editions is never returned twice.
+
+### Transliteration editions
+
+A transliteration edition is another edition of the same text, not a new text. It sends its own `content` and a
+`segmentation`, plus `transliteration_of`, the critical edition of the text that it renders:
+
+```json
+{
+  "metadata": {"type": "transliteration", "script": "Latn"},
+  "content": "ka kha ga ",
+  "segmentation": {
+    "segments": [
+      {"reference": "1-1", "lines": [{"start": 0, "end": 3}]},
+      {"reference": "1-2", "lines": [{"start": 3, "end": 7}]},
+      {"reference": "1-3", "lines": [{"start": 7, "end": 10}]}
+    ]
+  },
+  "transliteration_of": {"edition_id": "ED123"}
+}
+```
+
+Rules:
+
+- `metadata.type` is `transliteration` exactly when `transliteration_of` is sent, and exactly when `metadata.script`
+  is set. `script` is an ISO 15924 code: four letters, the first upper case, such as `Latn`, `Hant` or `Tibt`.
+- `segmentation` is required and `pagination` is rejected. Every segment needs a `reference`, unique within the
+  segmentation, naming a segment of the source edition. A source segment with no reading, such as a yig-chung
+  instruction, simply has no transliteration segment. Unknown references return `422` and are listed.
+- The source edition must be the critical edition of the same text. Transliterations of other edition types, or
+  of another transliteration, return `422`.
+- A text may have several transliterations in the same script, for example the English and French phonetics of a
+  prayer, which are both `Latn` but spelled differently.
+- The edition stores its content under its own edition ID, like any other edition. The source edition's
+  `content_key` at upload is kept on the link, so editing the source's content sets `transliteration_of.stale` to
+  `true` on every transliteration of it. It stays `true` until the transliteration is
+  [confirmed](#confirm-a-transliteration) or replaced by a new upload.
+
+Reads and writes:
+
+- `GET /v2/editions/{edition_id}/transliterations` lists the transliterations of a source edition, and
+  `GET /v2/texts/{text_id}/editions?edition_type=transliteration` lists those of a text.
+- The source edition's segmentation cannot be deleted, and the source edition cannot be deleted, while a
+  transliteration renders it; both return `409`. Delete the transliterations first.
+- Any content edit of the source edition marks its transliterations stale, including one that removes a whole
+  segment (for example, deleting all of segment `1-2`). A stale transliteration keeps its segments, so it may still
+  name `1-2` until an editor updates it. Readers matching by reference simply find no source segment for it.
+- After checking a stale transliteration against the edited source, and editing or re-segmenting it if needed,
+  confirm it with `POST /v2/editions/{edition_id}/transliteration/confirm`. That clears `stale`. It returns `409`,
+  listing them, while any segment still names a reference the source no longer has.
+- A transliteration's own segmentation can be deleted and posted again; the new segments are checked against the
+  source edition the same way.
+- Transliterations are kept apart from translations: `GET .../related` for editions and segments never lists them,
+  and returns nothing for a transliteration. Find them with the endpoints above, and match segments by `reference`.
+- An excerpt edition cannot use a transliteration as its source.
+- Content search does not index transliterations, so phonetics are never returned as matches for the text.
 
 ### Span offset semantics
 
@@ -614,13 +674,37 @@ GET /v2/editions/{edition_id}/recordings
 
 Returns the recordings that follow the edition: the audio files whose cues point into its content, used for follow-along playback. Recordings are created under an audio with `POST /v2/audios/{audio_id}/recordings`, not under an edition. See [recordings-api.md](recordings-api.md) and [audios-api.md](audios-api.md).
 
+## Transliterations
+
+```http
+GET /v2/editions/{edition_id}/transliterations
+```
+
+Returns the [transliteration editions](#transliteration-editions) that render the edition, ordered by script. The
+optional `script` query keeps only one script, such as `?script=Latn`. Returns `404` for an unknown edition and `[]`
+when it has none.
+
+## Confirm a Transliteration
+
+```http
+POST /v2/editions/{edition_id}/transliteration/confirm
+```
+
+Marks a [transliteration edition](#transliteration-editions) as matching its source edition's current content, so
+`transliteration_of.stale` becomes `false`, and returns the edition's metadata. Use it after the source's content has
+changed and an editor has checked the transliteration, updating its text or segmentation where needed.
+
+- `409 Conflict`: some of its segments name references the source no longer has; they are listed. Edit the
+  transliteration's content to remove them, or delete and post its segmentation again, then confirm.
+- `422`: the edition is not a transliteration. `404`: the edition does not exist.
+
 ## Related Editions
 
 ```http
 GET /v2/editions/{edition_id}/related
 ```
 
-Returns editions related through alignment or text relationships.
+Returns editions related through alignment or text relationships. Transliteration editions are never listed, and a transliteration has no related editions; use [Transliterations](#transliterations) instead.
 
 ## Developer Notes
 

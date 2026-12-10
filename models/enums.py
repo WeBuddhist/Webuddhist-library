@@ -57,6 +57,7 @@ class EditionType(StrEnum):
     CRITICAL = "critical"
     COLLATED = "collated"
     EXCERPT = "excerpt"
+    TRANSLITERATION = "transliteration"
 
 
 class LicenseType(StrEnum):

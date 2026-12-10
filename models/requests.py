@@ -7,7 +7,7 @@ from .annotation import (
     SegmentationInput,
 )
 from .base import LanguageFilter, NonEmptyStr, OpenPechaModel
-from .edition import EditionInput, ExcerptSource
+from .edition import EditionInput, ExcerptSource, TransliterationSource
 from .enums import EditionType, LicenseType
 
 
@@ -88,6 +88,11 @@ class EditionRequestModel(OpenPechaModel):
     excerpt_of: ExcerptSource | None = Field(
         default=None, description="For type 'excerpt': the edition and its ordered spans that make up the content"
     )
+    transliteration_of: TransliterationSource | None = Field(
+        default=None,
+        description="For type 'transliteration': the critical edition of the same text that it renders. "
+        "Each segment's reference must name a segment of that edition.",
+    )
 
     @model_validator(mode="after")
     def validate_content_source(self) -> Self:
@@ -97,6 +102,18 @@ class EditionRequestModel(OpenPechaModel):
             raise ValueError("Editions of type 'excerpt', and only they, take excerpt_of")
         if self.excerpt_of is not None and (self.segmentation or self.pagination):
             raise ValueError("Excerpt editions take their annotations from their source edition")
+        return self
+
+    @model_validator(mode="after")
+    def validate_transliteration(self) -> Self:
+        if (self.transliteration_of is not None) != (self.metadata.type is EditionType.TRANSLITERATION):
+            raise ValueError("Editions of type 'transliteration', and only they, take transliteration_of")
+        if self.transliteration_of is None:
+            return self
+        if self.segmentation is None or self.pagination is not None:
+            raise ValueError("Transliteration editions take a segmentation and no pagination")
+        if any(segment.reference is None for segment in self.segmentation.segments):
+            raise ValueError("Every transliteration segment needs the reference of the source segment it renders")
         return self
 
     @model_validator(mode="after")

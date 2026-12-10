@@ -544,6 +544,58 @@ for trigger_name, label, rel in [
     )
 
 
+def _transliteration_case(change: str = "", *, linked: bool = True, same_text: bool = True, reference: str = "r1") -> str:
+    """A critical edition and a transliteration of it, each segmented, sharing reference r1 unless changed."""
+    link = "CREATE (edition)-[:TRANSLITERATION_OF {content_key: 'objects/source'}]->(source)" if linked else ""
+    text = "text" if same_text else "other_text"
+    return _creation(f"""
+    MERGE (transliteration:EditionType {{name: 'transliteration'}})
+    MERGE (critical:EditionType {{name: 'critical'}})
+    CREATE (text:Text {{id: randomUUID()}}), (other_text:Text {{id: randomUUID()}})
+    CREATE (source:Edition {{id: randomUUID(), content_key: 'objects/source'}})-[:HAS_TYPE]->(critical),
+           (source)-[:EDITION_OF]->(text)
+    CREATE (edition:Edition {{id: randomUUID(), content_key: 'objects/phonetics', script: 'Latn'}})
+           -[:HAS_TYPE]->(transliteration), (edition)-[:EDITION_OF]->({text})
+    CREATE (source)-[:HAS_SEGMENTATION]->(:Segmentation {{id: randomUUID()}})
+           <-[:SEGMENT_OF]-(:Segment {{id: randomUUID(), type: 'paragraph', reference: 'r1'}})
+    CREATE (edition)-[:HAS_SEGMENTATION]->(segmentation:Segmentation {{id: randomUUID()}})
+           <-[:SEGMENT_OF]-(:Segment {{id: randomUUID(), type: 'paragraph', reference: '{reference}'}})
+    {link}
+    {change}
+    WITH edition, source
+    MATCH path = (start)-[*0..2]-() WHERE start IN [edition, source]
+    WITH collect(nodes(path)) AS nodes, collect(relationships(path)) AS edges
+    """, nodes="apoc.coll.toSet(coll.flatten(nodes))", edges="apoc.coll.toSet(coll.flatten(edges))")
+
+
+TRANSLITERATION_CASES = {
+    "enforce_edition_has_type_when_3": _transliteration_case("""
+        CREATE (other:Edition {id: randomUUID(), content_key: 'objects/other'})-[:HAS_TYPE]->(critical),
+               (other)-[:TRANSLITERATION_OF {content_key: 'objects/source'}]->(source)
+    """),
+    "enforce_edition_excerpt_of_when_3_max_zero": _transliteration_case("""
+        MERGE (excerpt:EditionType {name: 'excerpt'})
+        CREATE (part:Edition {id: randomUUID()})-[:HAS_TYPE]->(excerpt), (part)-[:EXCERPT_OF]->(edition)
+    """),
+    "enforce_edition_transliteration_of_when_1": _transliteration_case(linked=False),
+    "enforce_edition_transliteration_of_when_2_max_zero": _transliteration_case("""
+        CREATE (second:Edition {id: randomUUID(), content_key: 'objects/second', script: 'Hant'})
+               -[:HAS_TYPE]->(transliteration), (second)-[:TRANSLITERATION_OF {content_key: 'objects/phonetics'}]->(edition)
+    """),
+    "enforce_edition_transliteration_of_when_3_max_zero": _transliteration_case("""
+        MERGE (excerpt:EditionType {name: 'excerpt'})
+        CREATE (part:Edition {id: randomUUID()})-[:HAS_TYPE]->(excerpt),
+               (edition)-[:TRANSLITERATION_OF {content_key: 'objects/part'}]->(part)
+    """, linked=False),
+    "enforce_transliteration_script": _transliteration_case("SET edition.script = 'latin'"),
+    "enforce_transliteration_same_text": _transliteration_case(same_text=False),
+    "enforce_transliteration_segment_reference": _transliteration_case(reference="r9"),
+    "enforce_segment_reference_unique": _transliteration_case("""
+        CREATE (:Segment {id: randomUUID(), type: 'paragraph', reference: 'r1'})-[:SEGMENT_OF]->(segmentation)
+    """),
+}
+
+
 def _catalog_integrity_cases() -> dict[str, str]:
     """Minimal violating graphs for the conditional rules. Base degree checks are generated below."""
     cases = {
@@ -584,6 +636,7 @@ def _catalog_integrity_cases() -> dict[str, str]:
 def _build_trigger_cases() -> dict[str, str]:
     cases = {
         **EXCERPT_EDITION_CASES,
+        **TRANSLITERATION_CASES,
         **_catalog_integrity_cases(),
         "enforce_toc_hierarchy": _creation("""
             CREATE (a:TableOfContentsSection)-[:SUBSECTION_OF]->(b:TableOfContentsSection)-[:SUBSECTION_OF]->(a)
@@ -729,6 +782,16 @@ async def test_excerpt_rule_audits_its_invalid_shape(test_database, name):
     async with test_database.get_session() as session, await session.begin_transaction() as tx:
         await (await tx.run(EXCERPT_EDITION_CASES[name])).consume()
         assert len(await (await tx.run(rule.audit_query())).value("violating_id")) == 1
+        await tx.rollback()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("name", TRANSLITERATION_CASES)
+async def test_transliteration_rule_audits_its_invalid_shape(test_database, name):
+    rule = next(trigger for trigger in TRIGGERS if name in {check.name for check in trigger.checks})
+    async with test_database.get_session() as session, await session.begin_transaction() as tx:
+        await (await tx.run(TRANSLITERATION_CASES[name])).consume()
+        assert name in await (await tx.run(rule.audit_query())).value("rule")
         await tx.rollback()
 
 
