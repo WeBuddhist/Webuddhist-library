@@ -988,7 +988,7 @@ class TestSegmentsRelatedEdgeCases(SegmentTestBase):
 
         async with test_database.get_session() as session:
             with pytest.raises(ClientError, match="enforce_edition_has_segmentation_per_segmentation"):
-                await (await session.run("CREATE (:Segmentation {id: 'orphan_segmentation'})")).consume()
+                await (await session.run("CREATE (:Segmentation {id: 'orphan_segmentation', type: 'display'})")).consume()
 
     @pytest.mark.parametrize(
         ("segments", "message"),

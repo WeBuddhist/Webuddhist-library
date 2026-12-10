@@ -410,6 +410,22 @@ class TestCreateEdition(TestEditionsEndpoints):
         metadata_response = await client.get(f"/v2/editions/{edition_id}")
         assert metadata_response.json()["type"] == "critical"
 
+    async def test_create_edition_rejects_separator_in_display_references(self, client, test_database, test_person_data):
+        person_id = await self._create_test_person(test_database, test_person_data)
+        text_id = await self._create_test_text(test_database, person_id)
+        edition_data = {
+            "content": "Critical edition content",
+            "metadata": {"type": "critical", "source": "Test Source"},
+            "segmentation": {"segments": [{"reference": "1:1", "lines": [{"start": 0, "end": 24}]}]},
+        }
+
+        response = await client.post(f"/v2/texts/{text_id}/editions", json=edition_data)
+
+        assert response.status_code == 422
+        assert response.json()["errors"] == [
+            {"detail": "Display reference '1:1' cannot contain ':'", "pointer": "#/body/segmentation/segments/0"}
+        ]
+
     async def test_create_second_critical_edition_fails(self, client, test_database, test_person_data):
         """Test that only one critical edition is allowed per text"""
         person_id = await self._create_test_person(test_database, test_person_data)
@@ -626,7 +642,7 @@ class TestEditionAnnotations(TestEditionsEndpoints):
         segments_url = f"/v2/editions/{edition_id}/segmentation/segments"
         missing = await client.get(segments_url)
         assert missing.status_code == 404
-        assert missing.json()["detail"] == f"Segmentation for edition '{edition_id}' not found"
+        assert missing.json()["detail"] == f"Display segmentation for edition '{edition_id}' not found"
 
         annotation_data = {
             "segments": [
@@ -855,6 +871,10 @@ class TestRelatedEditions(TestEditionsEndpoints):
         assert len(data) == 1
         assert data[0]["id"] == translation_edition_id
 
+        subtitle = await client.get(f"/v2/editions/{original_edition_id}/related", params={"type": "subtitle"})
+        assert subtitle.status_code == 200
+        assert [edition["id"] for edition in subtitle.json()] == [translation_edition_id]
+
     async def test_get_related_via_commentary(self, client, test_database, test_person_data):
         """Test getting related editions via commentary relationship"""
         person_id = await self._create_test_person(test_database, test_person_data)
@@ -882,6 +902,10 @@ class TestRelatedEditions(TestEditionsEndpoints):
         data = response.json()
         assert len(data) == 1
         assert data[0]["id"] == commentary_edition_id
+
+        subtitle = await client.get(f"/v2/editions/{root_edition_id}/related", params={"type": "subtitle"})
+        assert subtitle.status_code == 200
+        assert [edition["id"] for edition in subtitle.json()] == [commentary_edition_id]
 
     async def test_get_related_bidirectional(self, client, test_database, test_person_data):
         """Test that related editions work bidirectionally (from translation to original)"""

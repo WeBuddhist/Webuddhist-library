@@ -139,6 +139,8 @@ For a correction, submit the range the editor actually changed. The submitted ra
 
 The server uploads a new immutable content object, then commits its pointer, length, span adjustments, and internal revision in one transaction. Internal edition revisions detect concurrent content or annotation changes; those edits receive `409 Conflict`. Revisions are internal: existing request and response bodies stay unchanged. Bounds violations and edits that would empty the edition or any page receive `422`; the content and annotations remain unchanged.
 
+An edit that breaks a critical edition's subtitle segmentation returns `422` and changes nothing; see [Create Segmentation](annotations-api.md#create-segmentation).
+
 An edit to an edition is replayed into every excerpt edition of it: their spans, content length and recording cues move with the text. An edit that would remove a span entirely returns `409`. Patching an excerpt edition itself returns `409`; edit its source edition instead.
 
 A valid offset from an older editor view cannot be distinguished from an intentional edit without client context. Internal concurrency checks cover changes during request processing, not this cross-request ambiguity.
@@ -271,6 +273,7 @@ Important validation rules:
 - Span offsets in both pagination and segmentation must not extend past the end of `content`.
 - Diplomatic editions require `metadata.bdrc` and `pagination`; they may also include `segmentation` in the same request.
 - Critical editions must not include `metadata.bdrc`; they require `segmentation` and must not include `pagination`.
+- A critical edition's segment references cannot contain `:`, which its subtitle references use as a separator. Each such reference returns `422` with an entry in `errors` pointing at `#/body/segmentation/segments/{index}`.
 - `alt_incipit_titles` can only be set when `incipit_title` is set.
 - Every span must satisfy `0 <= start <= end`; see [span layout rules](#span-layout-rules).
 
@@ -304,11 +307,12 @@ Rules:
 Reads and writes:
 
 - `GET .../content` joins the spans; `GET .../content/url` returns `409`.
-- `GET .../segmentation/segments` returns the source edition's segments that overlap each span, trimmed to it, in
+- `GET .../segmentation/segments` returns the source edition's `display` segments that overlap each span, trimmed to it, in
   the excerpt edition's positions, with their original IDs. Translations align to those same segments through the
   source edition. A segment split across two spans is listed once per span.
-- `GET .../segmentation` returns the source edition's segmentation with `id`, `edition_id` and `text_id` set to
-  the excerpt edition, or `404` when the source edition has none.
+- `GET .../segmentation` returns the source edition's `display` segmentation with `id`, `edition_id` and `text_id`
+  set to the excerpt edition, or `404` when the source edition has none. Excerpt editions read only the `display`
+  segmentation: `type=subtitle` returns `404` on both segmentation reads.
 - `GET .../table-of-contents` returns the source edition's tables of contents with sections trimmed and shifted the
   same way; sections outside every span are left out.
 - `GET .../yigchungs` and `GET .../bibliographic` return the source edition's annotations trimmed and shifted the
@@ -319,7 +323,7 @@ Reads and writes:
 - Adding or deleting annotations, alignments or content operations on the excerpt edition returns `409`. Annotate
   and edit the source edition; the changes show through. Recordings can follow an excerpt edition and their cues
   use its positions.
-- Content search indexes only editions with their own segmentation, so text served by excerpt editions is never returned twice.
+- Content search indexes only editions with their own `display` segmentation, so text served by excerpt editions is never returned twice.
 
 ### Span offset semantics
 
@@ -361,7 +365,7 @@ also require a nonempty range.
 ## Edition Annotation Collections
 
 Annotations can be listed and created by type under an edition. Creation returns `{ "id": "..." }`.
-Each edition has at most one segmentation. Large segment collections are paginated from the edition segmentation `/segments` endpoint.
+Each edition has at most one `display` segmentation, and a critical edition can also have one `subtitle` segmentation; see the [annotations API](annotations-api.md#segmentation). Large segment collections are paginated from the edition segmentation `/segments` endpoint.
 
 Spans follow the [span offset semantics](#span-offset-semantics) above and are checked against the
 edition's current content. A span reaching past the end of the content is rejected with `422` and
@@ -380,9 +384,12 @@ GET response:
 {
   "id": "SGN123",
   "edition_id": "ED123",
-  "text_id": "TXT123"
+  "text_id": "TXT123",
+  "type": "display"
 }
 ```
+
+Both take `type` (`display` or `subtitle`, default `display`). A segmentation submitted with an edition is its `display` segmentation.
 
 Use `GET /v2/editions/{edition_id}/segmentation/segments?limit=500&offset=0` to fetch paginated segment rows.
 
@@ -412,7 +419,9 @@ DELETE /v2/editions/{source_edition_id}/alignments/{target_edition_id}
 
 Alignments are no longer annotation resources. They are direct `ALIGNED_TO` relationships between existing source and target edition segments.
 
-`GET /v2/editions/{edition_id}/alignments` returns directional contexts that include the requested edition:
+Every alignment endpoint takes `type` (`display` or `subtitle`, default `display`). Display segments align only with display segments and subtitle segments only with subtitle segments, so the two alignments of an edition pair are separate: replacing or deleting one leaves the other unchanged, and each `GET` returns only alignments of the requested type. References are looked up in the requested segmentation of each edition, so `1-3:2` names a subtitle segment and `1-3` a display segment. Subtitle alignments are stored as uploaded; they are not checked against the source alignment.
+
+`GET /v2/editions/{edition_id}/alignments` returns directional contexts of the requested `type` that include the requested edition:
 
 ```json
 [
@@ -620,7 +629,7 @@ Returns the recordings that follow the edition: the audio files whose cues point
 GET /v2/editions/{edition_id}/related
 ```
 
-Returns editions related through alignment or text relationships.
+Returns editions related through alignment or text relationships. `type` (`display` or `subtitle`, default `display`) chooses which alignments count: without it, only editions aligned through display segments are returned, along with editions of related texts.
 
 ## Developer Notes
 

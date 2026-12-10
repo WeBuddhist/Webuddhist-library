@@ -28,11 +28,11 @@ from models.annotation import (
 )
 from models.content_operation import ContentOperation
 from models.edition import EditionOutput
-from models.enums import NoteType
+from models.enums import NoteType, SegmentationType
 from models.recording import RecordingOutput
-from models.requests import AnnotationSegmentsPaginationParams
+from models.requests import SegmentationSegmentsParams
 from models.responses import IdResponse, PaginatedResponse, PresignedUrlResponse
-from routers.params import EditionId
+from routers.params import EditionId, SegmentationTypeQuery
 from search.updates import SearchUpdatesDep
 
 logger = logging.getLogger(__name__)
@@ -70,37 +70,51 @@ async def get_content_url(edition_id: EditionId, db: DatabaseDep, storage: Stora
 @router.get(
     "/{edition_id}/segmentation",
     summary="Get edition segmentation",
-    description="Retrieve the edition's segmentation.",
+    description="Retrieve one of the edition's segmentations: `display` (default) or `subtitle`.",
     response_model_exclude_none=True,
 )
-async def get_segmentation_annotation(edition_id: EditionId, db: DatabaseDep) -> SegmentationOutput:
-    return await segmentation.get_by_edition(db, edition_id)
+async def get_segmentation_annotation(
+    edition_id: EditionId, db: DatabaseDep, segmentation_type: SegmentationTypeQuery = SegmentationType.DISPLAY
+) -> SegmentationOutput:
+    return await segmentation.get_by_edition(db, edition_id, segmentation_type)
 
 
 @router.post(
     "/{edition_id}/segmentation",
     status_code=status.HTTP_201_CREATED,
     summary="Add edition segmentation",
-    description="Add the edition's segmentation.",
+    description=(
+        "Add one of the edition's segmentations: `display` (default) or `subtitle`. An edition has at most one of "
+        "each. Only a critical edition can have a subtitle segmentation, and only once its display segmentation exists."
+    ),
 )
 async def post_segmentation_annotation(
-    search: SearchUpdatesDep, edition_id: EditionId, data: SegmentationInput, db: DatabaseDep
+    search: SearchUpdatesDep,
+    edition_id: EditionId,
+    data: SegmentationInput,
+    db: DatabaseDep,
+    segmentation_type: SegmentationTypeQuery = SegmentationType.DISPLAY,
 ) -> IdResponse:
-    annotation_id = await segmentation.add(db, edition_id, data)
-    search.schedule("edition", edition_id)
+    annotation_id = await segmentation.add(db, edition_id, data, segmentation_type)
+    if segmentation_type is SegmentationType.DISPLAY:
+        search.schedule("edition", edition_id)
     return IdResponse(id=annotation_id)
 
 
 @router.get(
     "/{edition_id}/segmentation/segments",
     summary="Get edition segmentation segments",
-    description="Retrieve paginated segments for the edition's segmentation.",
+    description=(
+        "Retrieve paginated segments for one of the edition's segmentations: `display` (default) or `subtitle`."
+    ),
     response_model_exclude_none=True,
 )
 async def get_segmentation_segments(
-    edition_id: EditionId, params: Annotated[AnnotationSegmentsPaginationParams, Query()], db: DatabaseDep
+    edition_id: EditionId, params: Annotated[SegmentationSegmentsParams, Query()], db: DatabaseDep
 ) -> PaginatedResponse[SegmentOutput]:
-    segments = await segmentation.get_segments_by_edition(db, edition_id, offset=params.offset, limit=params.limit + 1)
+    segments = await segmentation.get_segments_by_edition(
+        db, edition_id, params.type, offset=params.offset, limit=params.limit + 1
+    )
     return PaginatedResponse.from_items(segments, offset=params.offset, limit=params.limit)
 
 
@@ -108,11 +122,20 @@ async def get_segmentation_segments(
     "/{edition_id}/segmentation",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete edition segmentation",
-    description="Delete the edition's segmentation.",
+    description=(
+        "Delete one of the edition's segmentations: `display` (default) or `subtitle`. The display segmentation "
+        "cannot be deleted while a subtitle segmentation exists."
+    ),
 )
-async def delete_segmentation_annotation(search: SearchUpdatesDep, edition_id: EditionId, db: DatabaseDep) -> None:
-    await segmentation.delete_by_edition(db, edition_id)
-    search.schedule("edition", edition_id)
+async def delete_segmentation_annotation(
+    search: SearchUpdatesDep,
+    edition_id: EditionId,
+    db: DatabaseDep,
+    segmentation_type: SegmentationTypeQuery = SegmentationType.DISPLAY,
+) -> None:
+    await segmentation.delete_by_edition(db, edition_id, segmentation_type)
+    if segmentation_type is SegmentationType.DISPLAY:
+        search.schedule("edition", edition_id)
 
 
 @router.get(
@@ -120,8 +143,10 @@ async def delete_segmentation_annotation(search: SearchUpdatesDep, edition_id: E
     summary="Get edition alignments",
     description="Retrieve directional alignment contexts that include this edition.",
 )
-async def get_alignment_annotations(edition_id: EditionId, db: DatabaseDep) -> list[EditionAlignmentOutput]:
-    return await alignment.get_all_for_edition(db, edition_id)
+async def get_alignment_annotations(
+    edition_id: EditionId, db: DatabaseDep, segmentation_type: SegmentationTypeQuery = SegmentationType.DISPLAY
+) -> list[EditionAlignmentOutput]:
+    return await alignment.get_all_for_edition(db, edition_id, segmentation_type)
 
 
 @router.get(
@@ -278,11 +303,18 @@ async def get_recordings(edition_id: EditionId, db: DatabaseDep) -> list[Recordi
 
 
 @router.get(
-    "/{edition_id}/related", summary="Get related editions", description="Find editions related to a given edition."
+    "/{edition_id}/related",
+    summary="Get related editions",
+    description=(
+        "Find editions aligned with a given edition through its `display` (default) or `subtitle` segmentation, "
+        "plus editions of its text's translations and commentaries, which are returned whatever the type."
+    ),
 )
-async def get_related_editions(edition_id: EditionId, db: DatabaseDep) -> list[EditionOutput]:
+async def get_related_editions(
+    edition_id: EditionId, db: DatabaseDep, segmentation_type: SegmentationTypeQuery = SegmentationType.DISPLAY
+) -> list[EditionOutput]:
     logger.info("Finding related editions for edition ID: %s", edition_id)
-    return await edition.get_related(db, edition_id)
+    return await edition.get_related(db, edition_id, segmentation_type)
 
 
 @router.delete(

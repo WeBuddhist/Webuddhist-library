@@ -78,6 +78,29 @@ async def _patch(client, edition_id: str, operation: dict):
     return await client.patch(f"/v2/editions/{edition_id}/content", json=operation)
 
 
+async def test_excerpt_reads_only_the_display_segmentation(client, test_database):
+    _, source, _, edition = await _part(client, test_database)
+    await test_database.query("""
+        MATCH (:Edition {id: $id})-[:HAS_SEGMENTATION]->()<-[:SEGMENT_OF]-(s:Segment)<-[:SPAN_OF]-(line:Span)
+        WITH s, min(line.start) AS start ORDER BY start
+        WITH collect(s) AS segments
+        UNWIND range(0, size(segments) - 1) AS i
+        WITH segments[i] AS s, i SET s.reference = toString(i + 1)
+    """, id=source, write=True)
+    cuts = [("1:1", 0, 5), ("2:1", 5, 7), ("2:2", 7, 10), ("3:1", 10, 16)]
+    subtitles = {"segments": [{"reference": ref, "lines": [_span(start, end)]} for ref, start, end in cuts]}
+    response = await client.post(f"/v2/editions/{source}/segmentation", params={"type": "subtitle"}, json=subtitles)
+    assert response.status_code == 201, response.text
+
+    assert _lines(await _segments(client, edition)) == [(0, 5)]
+    for path in ("segmentation", "segmentation/segments"):
+        response = await client.get(f"/v2/editions/{edition}/{path}", params={"type": "subtitle"})
+        assert response.status_code == 404
+        assert "reads only its source edition's display segmentation" in response.json()["detail"]
+    response = await client.post(f"/v2/editions/{edition}/segmentation", params={"type": "subtitle"}, json=subtitles)
+    assert response.status_code == 409
+
+
 async def test_part_text_reads_through_its_excerpt(client, test_database):
     whole, source, part, edition = await _part(client, test_database)
     response = await client.post(
@@ -102,12 +125,12 @@ async def test_part_text_reads_through_its_excerpt(client, test_database):
     assert await _content(client, edition) == "Two. "
     assert await _content(client, edition, span_start=1, span_end=3) == "wo"
 
-    source_segments = await _segments(client, source)
+    display_segments = await _segments(client, source)
     segments = await _segments(client, edition)
-    assert [segment["id"] for segment in segments] == [source_segments[1]["id"]]
+    assert [segment["id"] for segment in segments] == [display_segments[1]["id"]]
     assert _lines(segments) == [(0, 5)]
     segmentation = (await client.get(f"/v2/editions/{edition}/segmentation")).json()
-    assert segmentation == {"id": edition, "edition_id": edition, "text_id": part}
+    assert segmentation == {"id": edition, "edition_id": edition, "text_id": part, "type": "display"}
 
     tocs = (await client.get(f"/v2/editions/{edition}/table-of-contents")).json()
     assert [(toc["edition_id"], toc["text_id"]) for toc in tocs] == [(edition, part)]

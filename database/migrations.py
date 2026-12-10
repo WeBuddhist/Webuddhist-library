@@ -19,6 +19,7 @@ from models.enums import (
     LicenseType,
     MarkType,
     NoteType,
+    SegmentationType,
     SegmentType,
 )
 
@@ -52,6 +53,14 @@ AUDITS: dict[str, LiteralString] = {
         WHERE any(segment IN segments WHERE segment.invalid)
            OR any(i IN range(1, size(segments) - 1) WHERE segments[i - 1].end <> segments[i].start)
         RETURN coalesce(segmentation.id, elementId(segmentation)) AS violating_id
+    """,
+    # Subtitle references add ':<n>' to their display segment's reference, so a critical edition's display
+    # reference cannot contain ':'. Only critical editions have subtitles.
+    "display_reference_separator": """
+        MATCH (:EditionType {name: 'critical'})<-[:HAS_TYPE]-(:Edition)-[:HAS_SEGMENTATION]->(segmentation:Segmentation)
+              <-[:SEGMENT_OF]-(segment:Segment)
+        WHERE coalesce(segmentation.type, 'display') = 'display' AND segment.reference CONTAINS ':'
+        RETURN coalesce(segment.id, elementId(segment)) AS violating_id
     """,
     "empty_pagination": """
         MATCH (n:Page)
@@ -111,6 +120,12 @@ _RECORDING_REPAIRS = {
     },
 }
 
+# Segmentations from before segmentation types are the ones readers see; `migrate` marks them `display`.
+_SEGMENTATION_REPAIRS = {"enforce_segmentation_type_property": "node:Segmentation AND node.type IS NULL"}
+TYPE_SEGMENTATIONS_QUERY: LiteralString = """
+    MATCH (s:Segmentation) WHERE s.type IS NULL SET s.type = 'display' RETURN count(s) AS typed
+"""
+
 # A legacy recording was both performance and file, attached to one edition. Its performance metadata
 # moves to a new Audio that recites the edition's text; the recording keeps its file and cues, and its
 # edition link becomes FOLLOWS. Cue spans stay valid because they still point into the same edition.
@@ -166,7 +181,8 @@ async def unconvertible_recording_ids(driver: AsyncDriver, database: str) -> lis
 
 async def audit_schema(driver: AsyncDriver, database: str, *, for_migration: bool = False) -> dict[str, list[str]]:
     """Audit the data, independently of which constraints and triggers are installed."""
-    violations = await audit_triggers(driver, database, exclusions=_RECORDING_REPAIRS if for_migration else None)
+    repairs = _RECORDING_REPAIRS | _SEGMENTATION_REPAIRS
+    violations = await audit_triggers(driver, database, exclusions=repairs if for_migration else None)
     for name, (label, prop) in UNIQUE_PROPERTIES.items():
         # Report node identifiers, including for sensitive unique properties such as API key hashes.
         duplicates = f"""
@@ -178,7 +194,13 @@ async def audit_schema(driver: AsyncDriver, database: str, *, for_migration: boo
         if ids := await _ids(driver, database, cast(LiteralString, duplicates)):
             violations[name] = ids
     enum_fields = {(label, "name"): enum for label, enum in LOOKUP_ENUMS.items()}
-    enum_fields.update({("Recording", "format"): AudioFormat, ("Segment", "type"): SegmentType})
+    enum_fields.update(
+        {
+            ("Recording", "format"): AudioFormat,
+            ("Segment", "type"): SegmentType,
+            ("Segmentation", "type"): SegmentationType,
+        }
+    )
     for (label, prop), enum in enum_fields.items():
         query = """
             MATCH (n:$($label))
@@ -214,6 +236,18 @@ async def upgrade_recordings(driver: AsyncDriver, database: str) -> int:
         converted = await session.execute_write(convert)
     logger.info("Converted %d legacy recording(s)", converted)
     return converted
+
+
+async def type_segmentations(driver: AsyncDriver, database: str) -> int:
+    """Mark segmentations from before segmentation types as display; return how many changed.
+
+    Run it after the current triggers are installed: from then on a segmentation written without a type is
+    rejected, so none created by the code still serving can stay untyped.
+    """
+    records, _, _ = await driver.execute_query(TYPE_SEGMENTATIONS_QUERY, database_=database)
+    typed = records[0]["typed"]
+    logger.info("Marked %d untyped segmentation(s) as display", typed)
+    return typed
 
 
 async def install_constraints(driver: AsyncDriver, database: str) -> None:
@@ -265,3 +299,4 @@ async def migrate(driver: AsyncDriver, database: str) -> None:
     # The old triggers required this edge. The recited text now supplies the Work.
     await driver.execute_query("MATCH ()-[rel:AUDIO_OF]->() DELETE rel", database_=database)
     await upgrade_recordings(driver, database)
+    await type_segmentations(driver, database)

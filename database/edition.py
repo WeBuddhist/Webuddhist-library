@@ -5,7 +5,7 @@ from database.annotation import pagination as pagination_database
 from database.annotation import segmentation as segmentation_database
 from errors import DataConflictError, DataValidationError
 from models.edition import EditionOutput
-from models.enums import EditionType
+from models.enums import EditionType, SegmentationType
 from storage import edition_key
 
 from . import excerpt, nomen, span
@@ -61,10 +61,10 @@ WHERE $edition_type IS NULL OR EXISTS {{ (m)-[:HAS_TYPE]->(:EditionType {{name: 
 GET_RELATED_QUERY: LiteralString = f"""
 CALL () {{
     MATCH (:Edition {{id: $edition_id}})
-          -[:HAS_SEGMENTATION]->(:Segmentation)
+          -[:HAS_SEGMENTATION]->(:Segmentation {{type: $type}})
           <-[:SEGMENT_OF]-(:Segment)
           -[:ALIGNED_TO]-(:Segment)
-          -[:SEGMENT_OF]->(:Segmentation)
+          -[:SEGMENT_OF]->(:Segmentation {{type: $type}})
           <-[:HAS_SEGMENTATION]-(m:Edition)
     WHERE m.id <> $edition_id
     RETURN m
@@ -128,7 +128,7 @@ async def delete(tx: AsyncManagedTransaction, edition_id: str) -> None:
             f"Edition '{edition_id}' cannot be deleted because excerpt edition(s) {', '.join(users)} use it"
         )
     else:
-        await segmentation_database.delete_by_edition(tx, edition_id)
+        await segmentation_database.delete_by_edition(tx, edition_id, segmentation_type=None)
     for query in (pagination_database.DELETE_ALL_QUERY, table_of_contents.DELETE_ALL_QUERY):
         await tx.run(query, edition_id=edition_id)
     for kind in (bibliographic.BIBLIOGRAPHY, note.NOTE, mark.MARK):
@@ -187,9 +187,13 @@ async def get(tx: AsyncManagedTransaction, edition_id: str) -> EditionOutput:
 
 
 @reading
-async def get_related(tx: AsyncManagedTransaction, edition_id: str) -> list[EditionOutput]:
-    """Find all editions related through alignment or text relationships."""
-    return await fetch_all(tx, GET_RELATED_QUERY, EditionOutput, field="edition", edition_id=edition_id)
+async def get_related(
+    tx: AsyncManagedTransaction, edition_id: str, segmentation_type: SegmentationType = SegmentationType.DISPLAY
+) -> list[EditionOutput]:
+    """Find all editions related through alignments of one segmentation type or through text relationships."""
+    return await fetch_all(
+        tx, GET_RELATED_QUERY, EditionOutput, field="edition", edition_id=edition_id, type=segmentation_type
+    )
 
 
 @writing
@@ -208,7 +212,9 @@ async def commit_content_edit(
     if current.revision != previous.revision:
         raise DataConflictError(f"Edition changed: expected revision {previous.revision}, current {current.revision}")
     if span_edit is not None:
+        edit_start, _, new_len = span_edit
         await span.adjust_spans(tx, edition_id, *span_edit)
+        await segmentation_database.check_subtitles_after_edit(tx, edition_id, edit_start, edit_start + new_len)
         await excerpt.propagate_edit(tx, edition_id, *span_edit)
     await tx.run(
         """
@@ -243,7 +249,7 @@ async def create(
     if excerpt_of is not None:
         await excerpt.add(tx, created_edition_id, text_id, excerpt_of)
     if segmentation is not None:
-        await segmentation_database.add(tx, created_edition_id, segmentation)
+        await segmentation_database.add(tx, created_edition_id, segmentation, pointer="#/body/segmentation")
     if pagination is not None:
         await pagination_database.add(tx, created_edition_id, pagination)
     return created_edition_id

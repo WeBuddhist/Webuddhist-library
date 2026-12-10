@@ -158,6 +158,8 @@ curl -X GET "https://dev.library.webuddhist.com/api/v2/segments/SEG001/content" 
 
 Find segments connected by up to five `ALIGNED_TO` hops in either direction. Traversal includes intermediate segments that do not match the display filters. Results are ordered consistently and paginated after traversal.
 
+Traversal starts from the segments of the same segmentation type (`display` or `subtitle`) as the given segment, so a subtitle segment never reaches the alignments of the display segment it overlaps.
+
 Traversal explores up to five alignment hops and visits each segment once. Pagination limits the returned results, not the number of segments explored. Concurrent coordinate/alignment changes can return `409`; retry the read. A base language filter includes variants, while a full language tag selects that variant, case-insensitively.
 
 **Endpoint:**

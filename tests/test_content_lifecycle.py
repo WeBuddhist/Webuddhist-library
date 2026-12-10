@@ -165,8 +165,8 @@ async def test_failed_edition_creation_rolls_back_edition_and_segmentation(test_
     before = await snapshot_graph(db)
     add = segmentation_database.add
 
-    async def fail_after_segmentation(*args):
-        await add(*args)
+    async def fail_after_segmentation(*args, **kwargs):
+        await add(*args, **kwargs)
         raise RuntimeError("after segmentation")
 
     monkeypatch.setattr(segmentation_database, 'add', fail_after_segmentation)

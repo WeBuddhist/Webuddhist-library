@@ -96,6 +96,13 @@ class AttributeType(StrEnum):
     OCR_CONFIDENCE = "ocr_confidence"
 
 
+class SegmentationType(StrEnum):
+    """How an edition is segmented: `display` is what readers see; `subtitle` cuts it to fit a screen."""
+
+    DISPLAY = "display"
+    SUBTITLE = "subtitle"
+
+
 class SegmentType(StrEnum):
     PARAGRAPH = "paragraph"
     VERSE = "verse"

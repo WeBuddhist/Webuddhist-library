@@ -2,6 +2,7 @@ from typing import TYPE_CHECKING, Literal, LiteralString
 
 from errors import DataValidationError
 from models.annotation import Span
+from models.enums import SegmentationType
 
 if TYPE_CHECKING:
     from neo4j import AsyncManagedTransaction
@@ -46,8 +47,19 @@ def adjust_annotation_span(
 
 
 def _adjust_continuous_entities(
-    entities: dict[tuple[str, str, bool], list[tuple[str, int, int]]], start: int, end: int, new_len: int
+    entities: dict[tuple[str, str, bool], list[tuple[str, int, int]]],
+    start: int,
+    end: int,
+    new_len: int,
+    *,
+    follows: dict[str, str] | None = None,
 ) -> dict[str, tuple[int, int]]:
+    """Map every entity of each collection. `follows` maps a collection to the one whose split it reuses.
+
+    A subtitle segmentation follows its display segmentation: every display boundary is also a subtitle boundary,
+    so splitting both at the same point moves each shared boundary to the same place and keeps every piece inside
+    its display segment.
+    """
     if start == end:
         return {
             sid: _adjust_continuous_for_insert(left, right, start, new_len)
@@ -60,11 +72,13 @@ def _adjust_continuous_entities(
         left, right = lines[0][1], lines[-1][2]
         if start <= left < right <= end:
             pivots[collection_id] = min(left, pivots.get(collection_id, left))
+    follows = follows or {}
 
     transformed: dict[str, tuple[int, int]] = {}
     for (collection_id, _, is_page), lines in entities.items():
+        split = pivots.get(follows.get(collection_id, collection_id), start)
 
-        def boundary(position: int, pivot: int = pivots.get(collection_id, start)) -> int:
+        def boundary(position: int, pivot: int = split) -> int:
             return _map_boundary(position, start, end, new_len, side="left" if position <= pivot else "right")
 
         if is_page and boundary(lines[0][1]) == boundary(lines[-1][2]):
@@ -96,7 +110,7 @@ CALL (edition) {
 }
 MATCH (span:Span)-[:SPAN_OF]->(entity)
 RETURN elementId(span) AS span_id, span.start AS start, span.end AS end, entity:Note AS is_note,
-       collection {.id, entity_id: entity.id, is_page: entity:Page} AS line_group
+       collection {.id, .type, entity_id: entity.id, is_page: entity:Page} AS line_group
 ORDER BY start, end, span_id
 """
 
@@ -144,6 +158,7 @@ async def adjust_spans(tx: AsyncManagedTransaction, edition_id: str, start: int,
             updates.append({"span_id": span_id, "new_start": span.start, "new_end": span.end})
 
     entities: dict[tuple[str, str, bool], list[tuple[str, int, int]]] = {}
+    segmentations: dict[str, str] = {}
     result = await tx.run(FIND_SPANS_QUERY, edition_id=edition_id)
     async for row in result:
         sid, left, right = row["span_id"], row["start"], row["end"]
@@ -153,8 +168,13 @@ async def adjust_spans(tx: AsyncManagedTransaction, edition_id: str, start: int,
         else:
             key = (group["id"], group["entity_id"], group["is_page"])
             entities.setdefault(key, []).append((sid, left, right))
+            if group["type"] is not None:
+                segmentations[group["type"]] = group["id"]
 
-    adjusted_spans = _adjust_continuous_entities(entities, start, end, new_len)
+    # An edition has at most one segmentation of each type, and a subtitle segmentation needs a display one.
+    subtitle, display = segmentations.get(SegmentationType.SUBTITLE), segmentations.get(SegmentationType.DISPLAY)
+    follows = {subtitle: display} if subtitle and display else None
+    adjusted_spans = _adjust_continuous_entities(entities, start, end, new_len, follows=follows)
     for lines in entities.values():
         for sid, left, right in lines:
             record_change(sid, (left, right), adjusted_spans.get(sid))

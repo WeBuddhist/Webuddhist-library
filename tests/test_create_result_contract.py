@@ -263,7 +263,10 @@ async def test_pagination_create_strictly_returns_neo4j_id(monkeypatch, skip_spa
 async def test_segmentation_create_strictly_returns_neo4j_id(monkeypatch, skip_span_validation):
     monkeypatch.setattr(segmentation_database, "generate_id", lambda: "submitted-segmentation-id")
     create_result = TrackingResult({"id": "neo4j-segmentation-id"})
-    tx = FakeTransaction({segmentation_database.CREATE_QUERY: create_result})
+    tx = FakeTransaction({
+        segmentation_database.CREATE_QUERY: create_result,
+        segmentation_database.IS_CRITICAL_QUERY: TrackingResult({"found": True}),
+    })
     segmentation = SegmentationInput(segments=[SegmentInput(lines=[Span(start=0, end=1)])])
     returned_id = await segmentation_database.add(tx, "edition-id", segmentation)
     assert_strict_neo4j_id(create_result, returned_id, "id")
