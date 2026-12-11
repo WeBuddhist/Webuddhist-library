@@ -38,9 +38,11 @@ async def _critical(client, text_id: str, references: list[str | None] = REFEREN
     return response.json()["id"]
 
 
-def _transliteration_body(source_id: str, *, script: str = "Latn", references: list[str | None] = REFERENCES) -> dict:
+def _transliteration_body(
+    source_id: str, *, script: str = "Latn", phonetics_for: str = "en", references: list[str | None] = REFERENCES
+) -> dict:
     return {
-        "metadata": {"type": "transliteration", "script": script},
+        "metadata": {"type": "transliteration", "script": script, "phonetics_for": phonetics_for},
         "content": PHONETICS,
         "segmentation": _segmentation(PHONETICS, references),
         "transliteration_of": {"edition_id": source_id},
@@ -76,10 +78,12 @@ async def test_transliteration_is_another_edition_of_the_text(client, test_datab
 
     metadata = await _metadata(client, edition)
     assert (metadata["type"], metadata["script"], metadata["text_id"]) == ("transliteration", "Latn", text_id)
+    assert metadata["phonetics_for"] == "en"
     assert metadata["transliteration_of"] == {"edition_id": source, "stale": False}
     assert metadata["transliterations"] == []
     source_metadata = await _metadata(client, source)
     assert (source_metadata["script"], source_metadata["transliteration_of"]) == (None, None)
+    assert source_metadata["phonetics_for"] is None
     assert source_metadata["transliterations"] == [edition]
     text_metadata = (await client.get(f"/v2/texts/{text_id}")).json()
     assert text_metadata["transliterations"] == [edition]
@@ -95,16 +99,28 @@ async def test_transliteration_is_another_edition_of_the_text(client, test_datab
     by_script = await client.get(f"/v2/editions/{source}/transliterations", params={"script": "Hant"})
     assert by_script.json() == []
     assert (await client.get(f"/v2/editions/{source}/transliterations", params={"script": "latin"})).status_code == 422
+    for reader, expected in [("en", [edition]), ("en-GB", []), ("fr", [])]:
+        by_reader = await client.get(f"/v2/editions/{source}/transliterations", params={"phonetics_for": reader})
+        assert [item["id"] for item in by_reader.json()] == expected
 
 
 async def test_several_transliterations_may_share_a_script(client, test_database):
     text_id, source = await _source(client, test_database)
     english = await _transliteration(client, text_id, source)
-    french = await _transliteration(client, text_id, source, references=["1-1", "1-3", "1-2"])
-    chinese = await _transliteration(client, text_id, source, script="Hant")
+    french = await _transliteration(client, text_id, source, phonetics_for="fr", references=["1-1", "1-3", "1-2"])
+    chinese = await _transliteration(client, text_id, source, script="Hant", phonetics_for="zh-Hant")
+    second_english = await _transliteration(client, text_id, source)
     latin = (await client.get(f"/v2/editions/{source}/transliterations", params={"script": "Latn"})).json()
-    assert sorted(item["id"] for item in latin) == sorted([english, french])
-    assert [item["id"] for item in (await client.get(f"/v2/editions/{source}/transliterations")).json()][0] == chinese
+    assert sorted(item["id"] for item in latin) == sorted([english, french, second_english])
+    listed = (await client.get(f"/v2/editions/{source}/transliterations")).json()
+    assert [(item["script"], item["phonetics_for"]) for item in listed] == [
+        ("Hant", "zh-Hant"), ("Latn", "en"), ("Latn", "en"), ("Latn", "fr")
+    ]
+    assert listed[0]["id"] == chinese and listed[3]["id"] == french
+    by_reader = await client.get(
+        f"/v2/editions/{source}/transliterations", params={"script": "Latn", "phonetics_for": "en"}
+    )
+    assert sorted(item["id"] for item in by_reader.json()) == sorted([english, second_english])
 
 
 async def test_a_source_segment_without_a_reading_has_no_transliteration_segment(client, test_database):
@@ -191,7 +207,10 @@ async def test_rejects_segments_and_scripts_that_do_not_fit(client, test_databas
     "body",
     [
         {"metadata": {"type": "transliteration"}},
+        {"metadata": {"type": "transliteration", "script": "Latn"}},
+        {"metadata": {"type": "transliteration", "phonetics_for": "en"}},
         {"metadata": {"type": "critical", "script": "Latn"}},
+        {"metadata": {"type": "critical", "phonetics_for": "en"}},
         {"metadata": {"type": "critical"}},
         {"pagination": {"volumes": []}},
         {"segmentation": None},
@@ -200,6 +219,14 @@ async def test_rejects_segments_and_scripts_that_do_not_fit(client, test_databas
 async def test_only_transliterations_take_a_script_and_a_source(client, test_database, body):
     text_id, source = await _source(client, test_database)
     response = await client.post(f"/v2/texts/{text_id}/editions", json=_transliteration_body(source) | body)
+    assert response.status_code == 422, response.text
+
+
+async def test_phonetics_for_is_kept_as_given(client, test_database):
+    text_id, source = await _source(client, test_database)
+    edition = await _transliteration(client, text_id, source, phonetics_for="Wylie learners")
+    assert (await _metadata(client, edition))["phonetics_for"] == "Wylie learners"
+    response = await client.post(f"/v2/texts/{text_id}/editions", json=_transliteration_body(source, phonetics_for=""))
     assert response.status_code == 422, response.text
 
 
@@ -328,7 +355,15 @@ REJECTED_EDITS = {
         """MATCH (edition:Edition {id: $transliteration})-[old:HAS_TYPE]->()
            MERGE (collated:EditionType {name: 'collated'})
            DELETE old CREATE (edition)-[:HAS_TYPE]->(collated)""",
-        "enforce_edition_has_type_when_3|enforce_transliteration_script",
+        "enforce_edition_has_type_when_3|enforce_transliteration_script|enforce_transliteration_phonetics_for",
+    ),
+    "remove phonetics_for": (
+        "MATCH (edition:Edition {id: $transliteration}) REMOVE edition.phonetics_for",
+        "enforce_transliteration_phonetics_for",
+    ),
+    "give the critical edition phonetics_for": (
+        "MATCH (source:Edition {id: $source}) SET source.phonetics_for = 'en'",
+        "enforce_transliteration_phonetics_for",
     ),
 }
 ACCEPTED_EDITS = {

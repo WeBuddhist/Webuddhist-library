@@ -544,9 +544,12 @@ for trigger_name, label, rel in [
     )
 
 
-def _transliteration_case(change: str = "", *, linked: bool = True, same_text: bool = True, reference: str = "r1") -> str:
-    """A critical edition and a transliteration of it, each segmented, sharing reference r1 unless changed."""
+def _transliteration_case(
+    change: str = "", *, linked: bool = True, reader: bool = True, same_text: bool = True, reference: str = "r1"
+) -> str:
+    """A critical edition and a transliteration of it for en readers, each segmented, sharing reference r1."""
     link = "CREATE (edition)-[:TRANSLITERATION_OF {content_key: 'objects/source'}]->(source)" if linked else ""
+    reader_value = ", phonetics_for: 'en'" if reader else ""
     text = "text" if same_text else "other_text"
     return _creation(f"""
     MERGE (transliteration:EditionType {{name: 'transliteration'}})
@@ -554,7 +557,7 @@ def _transliteration_case(change: str = "", *, linked: bool = True, same_text: b
     CREATE (text:Text {{id: randomUUID()}}), (other_text:Text {{id: randomUUID()}})
     CREATE (source:Edition {{id: randomUUID(), content_key: 'objects/source'}})-[:HAS_TYPE]->(critical),
            (source)-[:EDITION_OF]->(text)
-    CREATE (edition:Edition {{id: randomUUID(), content_key: 'objects/phonetics', script: 'Latn'}})
+    CREATE (edition:Edition {{id: randomUUID(), content_key: 'objects/phonetics', script: 'Latn'{reader_value}}})
            -[:HAS_TYPE]->(transliteration), (edition)-[:EDITION_OF]->({text})
     CREATE (source)-[:HAS_SEGMENTATION]->(:Segmentation {{id: randomUUID()}})
            <-[:SEGMENT_OF]-(:Segment {{id: randomUUID(), type: 'paragraph', reference: 'r1'}})
@@ -578,6 +581,7 @@ TRANSLITERATION_CASES = {
         CREATE (part:Edition {id: randomUUID()})-[:HAS_TYPE]->(excerpt), (part)-[:EXCERPT_OF]->(edition)
     """),
     "enforce_edition_transliteration_of_when_1": _transliteration_case(linked=False),
+    "enforce_transliteration_phonetics_for": _transliteration_case(reader=False),
     "enforce_edition_transliteration_of_when_2_max_zero": _transliteration_case("""
         CREATE (second:Edition {id: randomUUID(), content_key: 'objects/second', script: 'Hant'})
                -[:HAS_TYPE]->(transliteration), (second)-[:TRANSLITERATION_OF {content_key: 'objects/phonetics'}]->(edition)

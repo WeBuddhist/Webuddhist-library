@@ -34,6 +34,7 @@ FINISH
 _EDITION_RETURN: LiteralString = f"""
 RETURN {{
     id: m.id, bdrc: m.bdrc, wiki: m.wiki, colophon: m.colophon, script: m.script,
+    phonetics_for: m.phonetics_for,
     source: [(m)-[:HAS_SOURCE]->(s:Source) | s.name][0],
     type: [(m)-[:HAS_TYPE]->(mt:EditionType) | mt.name][0],
     incipit_title: {nomen.optional_localized_map("(m)-[:HAS_INCIPIT_TITLE]->(:Nomen)")},
@@ -86,8 +87,9 @@ WITH DISTINCT m, e
 """
 GET_TRANSLITERATIONS_QUERY: LiteralString = f"""
 MATCH (:Edition {{id: $edition_id}})<-[:TRANSLITERATION_OF]-(m:Edition)-[:EDITION_OF]->(e:Text)
-WHERE $script IS NULL OR m.script = $script
-WITH m, e ORDER BY m.script, m.id
+WHERE ($script IS NULL OR m.script = $script)
+  AND ($phonetics_for IS NULL OR m.phonetics_for = $phonetics_for)
+WITH m, e ORDER BY m.script, m.phonetics_for, m.id
 {_EDITION_RETURN}
 """
 CHECK_CREATE_QUERY: LiteralString = """
@@ -102,7 +104,8 @@ OPTIONAL MATCH (it:Nomen {id: $incipit_nomen_id})
 MERGE (mt:EditionType {name: $type})
 CREATE (m:Edition {
     id: $edition_id, bdrc: $bdrc, wiki: $wiki, colophon: $colophon, content_length: $content_length,
-    content_key: $content_key, revision: 0, script: $script
+    content_key: $content_key, revision: 0, script: $script,
+    phonetics_for: $phonetics_for
 })
 WITH m, e, mt, it
 CREATE (m)-[:EDITION_OF]->(e), (m)-[:HAS_TYPE]->(mt)
@@ -183,6 +186,7 @@ async def _create(
         wiki=edition.wiki,
         type=edition.type.value,
         script=edition.script,
+        phonetics_for=edition.phonetics_for,
         colophon=edition.colophon,
         incipit_nomen_id=incipit_nomen_id,
         source=edition.source,
@@ -213,12 +217,18 @@ async def get_related(tx: AsyncManagedTransaction, edition_id: str) -> list[Edit
 
 @reading
 async def get_transliterations(
-    tx: AsyncManagedTransaction, edition_id: str, script: str | None = None
+    tx: AsyncManagedTransaction, edition_id: str, script: str | None = None, phonetics_for: str | None = None
 ) -> list[EditionOutput]:
-    """Transliterations rendering this edition, optionally in one script."""
+    """Transliterations rendering this edition, optionally in one script or for readers of one language."""
     await require_node(tx, "Edition", edition_id)
     return await fetch_all(
-        tx, GET_TRANSLITERATIONS_QUERY, EditionOutput, field="edition", edition_id=edition_id, script=script
+        tx,
+        GET_TRANSLITERATIONS_QUERY,
+        EditionOutput,
+        field="edition",
+        edition_id=edition_id,
+        script=script,
+        phonetics_for=phonetics_for,
     )
 
 

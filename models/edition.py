@@ -45,6 +45,11 @@ class EditionBase(OpenPechaModel):
     script: ScriptCode | None = Field(
         default=None, description="For type 'transliteration': the script it is written in, as an ISO 15924 code"
     )
+    phonetics_for: NonEmptyStr | None = Field(
+        default=None,
+        description="For type 'transliteration': who it is written for, such as en or fr. A plain value that the "
+        "library stores and returns as given, not checked against the languages list",
+    )
     source: NonEmptyStr | None = None
     colophon: NonEmptyStr | None = None
     incipit_title: LocalizedString | None = None
@@ -58,6 +63,8 @@ class EditionBase(OpenPechaModel):
             raise ValueError("When type is 'critical', bdrc should not be provided")
         if (self.type is EditionType.TRANSLITERATION) != (self.script is not None):
             raise ValueError("Editions of type 'transliteration', and only they, take a script")
+        if (self.type is EditionType.TRANSLITERATION) != (self.phonetics_for is not None):
+            raise ValueError("Editions of type 'transliteration', and only they, take phonetics_for")
         if self.alt_incipit_titles and self.incipit_title is None:
             raise ValueError("alt_incipit_titles can only be set when incipit_title is also provided")
         return self

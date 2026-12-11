@@ -214,6 +214,13 @@ def _transliteration_triggers() -> list[Trigger]:
                 ELSE node.script IS NOT NULL END""",
         ),
         Check(
+            "enforce_transliteration_phonetics_for",
+            "A transliteration edition, and only a transliteration edition, must have phonetics_for.",
+            f"""CASE WHEN EXISTS {{ (node)-[:HAS_TYPE]->{_TRANSLITERATION_TYPE} }}
+                THEN coalesce(trim(toStringOrNull(node.phonetics_for)), '') = ''
+                ELSE node.phonetics_for IS NOT NULL END""",
+        ),
+        Check(
             "enforce_transliteration_same_text",
             "A transliteration and its source edition must belong to the same text.",
             """EXISTS { (node)-[:TRANSLITERATION_OF]->(source:Edition)

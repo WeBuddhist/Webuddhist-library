@@ -290,8 +290,9 @@ async def get_related_editions(edition_id: EditionId, db: DatabaseDep) -> list[E
     summary="Get edition transliterations",
     description=(
         "List the transliteration editions that render this edition, such as stored phonetics. Each one's "
-        "segments carry the reference of the segment they render, and `transliteration_of.stale` is true when "
-        "this edition's content changed after the transliteration was made."
+        "segments carry the reference of the segment they render, `script` and `phonetics_for` give its script "
+        "and who it is written for, and `transliteration_of.stale` is true when this edition's content "
+        "changed after the transliteration was made."
     ),
 )
 async def get_transliterations(
@@ -300,8 +301,12 @@ async def get_transliterations(
     script: Annotated[
         ScriptCode | None, Query(description="Only transliterations in this ISO 15924 script, such as Latn")
     ] = None,
+    phonetics_for: Annotated[
+        str | None,
+        Query(min_length=1, description="Only transliterations with exactly this phonetics_for value, such as fr"),
+    ] = None,
 ) -> list[EditionOutput]:
-    return await edition.get_transliterations(db, edition_id, script)
+    return await edition.get_transliterations(db, edition_id, script, phonetics_for)
 
 
 @router.post(

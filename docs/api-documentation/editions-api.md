@@ -8,7 +8,7 @@ Editions are concrete versions of a text. The metadata lives in Neo4j and the ba
 - **Critical edition**: A scholarly edition. Must not include `bdrc`, and requires a `segmentation` annotation at creation.
 - **Collated edition**: Accepted by the metadata enum, but the create request does not enforce initial pagination or segmentation for this type.
 - **Excerpt edition** (`metadata.type = "excerpt"`): An edition made of ordered spans (character ranges) of one stored edition, given in `excerpt_of`, instead of its own content. It serves part of a larger text, for example one chapter or chapters 1 and 4, as a text with `part_of`, without copying words. Its content, segments, table of contents, notes, footnotes, marks and bibliographic metadata are read from the source edition, and content edits to it carry over automatically. It has no annotations of its own; recordings can follow it. See [Excerpt editions](#excerpt-editions).
-- **Transliteration edition** (`metadata.type = "transliteration"`): A stored rendering of the critical edition of the same text in another script, such as an organiser's own phonetics or a reviewed Chinese transliteration. It has its own content and segmentation; each segment carries the `reference` of the source segment it renders, one to one, with no alignment edges. Its language stays the text's language, and `metadata.script` gives the script as an ISO 15924 code. See [Transliteration editions](#transliteration-editions).
+- **Transliteration edition** (`metadata.type = "transliteration"`): A stored rendering of the critical edition of the same text in another script, such as an organiser's own phonetics or a reviewed Chinese transliteration. It has its own content and segmentation; each segment carries the `reference` of the source segment it renders, one to one, with no alignment edges. Its language stays the text's language; `metadata.script` gives the script as an ISO 15924 code, and `metadata.phonetics_for` who it is written for, such as `en` or `fr`. See [Transliteration editions](#transliteration-editions).
 - **Content operations**: Insert, delete, and replace operations update stored base text and adjust stored spans for annotations on the edition, including the cues of the recordings that follow it.
 - **Related editions**: Discovered from alignment and text relationship data.
 
@@ -43,12 +43,13 @@ Returns metadata for one edition.
   "alt_incipit_titles": null,
   "excerpt_of": null,
   "script": null,
+  "phonetics_for": null,
   "transliteration_of": null,
   "transliterations": []
 }
 ```
 
-`excerpt_of` gives an excerpt edition's source as `{"edition_id", "spans"}`, with the spans in order and in the source edition's positions; it is `null` for other editions. `script` and `transliteration_of` are set only on transliteration editions: `transliteration_of` is `{"edition_id", "stale"}`, where `stale` is `true` once the source edition's content has changed since the transliteration was made. `transliterations` lists the IDs of the transliteration editions that render this edition; it is empty for other editions. `404` means the edition does not exist.
+`excerpt_of` gives an excerpt edition's source as `{"edition_id", "spans"}`, with the spans in order and in the source edition's positions; it is `null` for other editions. `script`, `phonetics_for` and `transliteration_of` are set only on transliteration editions: `transliteration_of` is `{"edition_id", "stale"}`, where `stale` is `true` once the source edition's content has changed since the transliteration was made. `transliterations` lists the IDs of the transliteration editions that render this edition; it is empty for other editions. `404` means the edition does not exist.
 
 ## Get Edition Content
 
@@ -333,7 +334,7 @@ A transliteration edition is another edition of the same text, not a new text. I
 
 ```json
 {
-  "metadata": {"type": "transliteration", "script": "Latn"},
+  "metadata": {"type": "transliteration", "script": "Latn", "phonetics_for": "en"},
   "content": "ka kha ga ",
   "segmentation": {
     "segments": [
@@ -349,14 +350,19 @@ A transliteration edition is another edition of the same text, not a new text. I
 Rules:
 
 - `metadata.type` is `transliteration` exactly when `transliteration_of` is sent, and exactly when `metadata.script`
-  is set. `script` is an ISO 15924 code: four letters, the first upper case, such as `Latn`, `Hant` or `Tibt`.
+  and `metadata.phonetics_for` are set. `script` is an ISO 15924 code: four letters, the first upper case, such as
+  `Latn`, `Hant` or `Tibt`. `phonetics_for` says who it is written for, such as `en`, `fr` or `zh-Hant`. It is a plain
+  value: the library stores and returns it as given, does not check it against `/v2/languages`, and leaves its
+  meaning to the client.
 - `segmentation` is required and `pagination` is rejected. Every segment needs a `reference`, unique within the
   segmentation, naming a segment of the source edition. A source segment with no reading, such as a yig-chung
   instruction, simply has no transliteration segment. Unknown references return `422` and are listed.
 - The source edition must be the critical edition of the same text. Transliterations of other edition types, or
   of another transliteration, return `422`.
 - A text may have several transliterations in the same script, for example the English and French phonetics of a
-  prayer, which are both `Latn` but spelled differently.
+  prayer, which are both `Latn` but spelled differently; `phonetics_for` (`en`, `fr`) tells them apart. Nothing
+  stops two transliterations with the same script and `phonetics_for`, such as two publishers' English phonetics;
+  their `source` tells those apart.
 - The edition stores its content under its own edition ID, like any other edition. The source edition's
   `content_key` at upload is kept on the link, so editing the source's content sets `transliteration_of.stale` to
   `true` on every transliteration of it. It stays `true` until the transliteration is
@@ -680,8 +686,9 @@ Returns the recordings that follow the edition: the audio files whose cues point
 GET /v2/editions/{edition_id}/transliterations
 ```
 
-Returns the [transliteration editions](#transliteration-editions) that render the edition, ordered by script. The
-optional `script` query keeps only one script, such as `?script=Latn`. Returns `404` for an unknown edition and `[]`
+Returns the [transliteration editions](#transliteration-editions) that render the edition, ordered by script and
+then by `phonetics_for`. The optional `script` query keeps only one script, such as `?script=Latn`, and the optional
+`phonetics_for` query only one exact `phonetics_for` value, such as `?phonetics_for=fr`. Returns `404` for an unknown edition and `[]`
 when it has none.
 
 ## Confirm a Transliteration

@@ -227,6 +227,11 @@ nodes:
         description: >-
           A transliteration edition's script, as an ISO 15924 code such as Latn. Only transliteration
           editions have one.
+      phonetics_for:
+        <<: *optional_string
+        description: >-
+          Who a transliteration edition is written for, such as en or fr: a plain value, not linked to a
+          Language node. Only transliteration editions have one.
       bdrc: *optional_unique_string
       wiki: *optional_unique_string
       id: *required_unique_string
