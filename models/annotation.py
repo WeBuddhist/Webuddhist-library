@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from itertools import pairwise
-from typing import Any, Self
+from typing import Self
 
 from pydantic import ConfigDict, Field, model_validator
 
 from .base import LocalizedString, NonEmptyStr, OpenPechaModel
-from .enums import AttributeType, BibliographyType, SegmentType
+from .enums import BibliographyType, SegmentType
 
 
 class Span(OpenPechaModel):
@@ -86,11 +86,6 @@ class SegmentWithContextOutput(SegmentOutput):
     edition_id: NonEmptyStr
     text_id: NonEmptyStr
     tag_ids: list[str] | None = Field(default=None)
-
-
-class RelatedSegmentationOutput(OpenPechaModel):
-    segmentation_id: NonEmptyStr
-    segments: list[SegmentWithContextOutput]
 
 
 class SegmentationInput(OpenPechaModel):
@@ -258,19 +253,17 @@ class NoteOutput(NoteBase):
 
 
 class FootnoteBase(OpenPechaModel):
-    """A footnote anchored to a point in the content rather than a range, rendered as a marker.
-
-    `position` is a gap index: the marker sits before the character at `position`, so 0 is before the
-    first character and the content length is after the last one.
-    """
-
     position: int = Field(..., ge=0, description="Gap index where the marker sits (0 to content length, inclusive)")
     text: NonEmptyStr
     metadata: AnnotationMetadata | None = None
 
 
 class FootnoteInput(FootnoteBase):
-    pass
+    """A footnote anchored to a point in the content rather than a range, rendered as a marker.
+
+    `position` is a gap index: the marker sits before the character at `position`, so 0 is before the
+    first character and the content length is after the last one.
+    """
 
 
 class FootnoteOutput(FootnoteBase):
@@ -295,20 +288,7 @@ class MarkInput(SingleSpanAnnotation):
     pass
 
 
-class MarkOutput(MarkInput):
+class MarkOutput(SingleSpanAnnotation):
     id: NonEmptyStr
     edition_id: NonEmptyStr
     text_id: NonEmptyStr
-
-
-class AttributeBase(SingleSpanAnnotation):
-    type: AttributeType
-    value: Any
-
-
-class AttributeInput(AttributeBase):
-    pass
-
-
-class AttributeOutput(AttributeBase):
-    id: NonEmptyStr

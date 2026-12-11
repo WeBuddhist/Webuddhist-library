@@ -1,13 +1,14 @@
 """Edition revisions and consistent reads shared by content and annotation writers."""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from typing import LiteralString
 
 from neo4j import AsyncManagedTransaction
 
 from database.locking import lock_nodes
-from exceptions import DataConflictError, DataNotFoundError, DataValidationError
+from database.repository import fetch_record
+from errors import DataConflictError, DataValidationError
 
 
 @dataclass(frozen=True)
@@ -36,21 +37,27 @@ class ContentState:
 
 
 async def read_state(tx: AsyncManagedTransaction, edition_id: str) -> ContentState:
-    result = await tx.run(
+    record = await fetch_record(
+        tx,
         """
         MATCH (e:Edition {id: $id})-[:EDITION_OF]->(text:Text)
         RETURN e.id AS edition_id, text.id AS text_id, e.content_key AS object_key,
                e.content_length AS length, e.revision AS revision,
                EXISTS { (e)-[:HAS_TYPE]->(:EditionType {name: 'excerpt'}) } AS is_excerpt
     """,
+        f"Edition with ID '{edition_id}' not found",
         id=edition_id,
     )
-    record = await result.single()
-    if record is None:
-        raise DataNotFoundError(f"Edition with ID '{edition_id}' not found")
     if None in (record["length"], record["revision"]) or (record["object_key"] is None) != record["is_excerpt"]:
         raise DataValidationError(f"Edition '{edition_id}' requires the content-state migration")
     return ContentState(**record)
+
+
+async def read_revisions(tx: AsyncManagedTransaction, edition_ids: Collection[str]) -> dict[str, int]:
+    result = await tx.run(
+        "MATCH (e:Edition) WHERE e.id IN $ids RETURN e.id AS id, e.revision AS revision", ids=list(edition_ids)
+    )
+    return {record["id"]: record["revision"] async for record in result}
 
 
 async def advance_revision(tx: AsyncManagedTransaction, edition_id: str) -> None:
@@ -97,7 +104,8 @@ async def touch_annotation(tx: AsyncManagedTransaction, label: LiteralString, an
 
 
 async def lock_connected_editions(tx: AsyncManagedTransaction, edition_id: str) -> list[str]:
-    """Content and segment changes alter the alignment views on both ends and the excerpt editions using it."""
+    """Content and segment changes alter the alignment views on both ends, the excerpt editions using it, and
+    whether its transliterations are stale."""
 
     async def connected() -> set[str]:
         result = await tx.run(
@@ -106,12 +114,12 @@ async def lock_connected_editions(tx: AsyncManagedTransaction, edition_id: str) 
                   -[:ALIGNED_TO]-(:Segment)-[:SEGMENT_OF]->(:Segmentation)<-[:HAS_SEGMENTATION]-(e:Edition)
             RETURN e.id AS id
             UNION
-            MATCH (:Edition {id: $id})<-[:EXCERPT_OF]-(e:Edition)
+            MATCH (:Edition {id: $id})<-[:EXCERPT_OF|TRANSLITERATION_OF]-(e:Edition)
             RETURN e.id AS id
         """,
             id=edition_id,
         )
-        return {edition_id, *(r["id"] for r in await result.data())}
+        return {edition_id, *await result.value("id")}
 
     ids = await connected()
     await lock_nodes(tx, "Edition", sorted(ids))

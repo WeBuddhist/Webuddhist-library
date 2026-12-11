@@ -7,8 +7,8 @@ from .annotation import (
     SegmentationInput,
 )
 from .base import LanguageFilter, NonEmptyStr, OpenPechaModel
-from .edition import EditionInput, ExcerptSource
-from .enums import EditionType
+from .edition import EditionInput, ExcerptSource, TransliterationSource
+from .enums import EditionType, LicenseType
 
 
 class PaginationParams(OpenPechaModel):
@@ -18,10 +18,6 @@ class PaginationParams(OpenPechaModel):
 
 class AnnotationSegmentsPaginationParams(PaginationParams):
     limit: int = Field(default=500, ge=1, le=500, description="Maximum number of segments to return")
-
-
-class AlignmentPaginationParams(AnnotationSegmentsPaginationParams):
-    pass
 
 
 class TextFacetFilter(OpenPechaModel):
@@ -34,6 +30,7 @@ class TextFacetFilter(OpenPechaModel):
     author_id: str | None = None
     bdrc: str | None = None
     wiki: str | None = None
+    license: list[LicenseType] = Field(default=[], description="Repeat the parameter to match any of several licenses.")
 
     @field_validator("tag_id")
     @classmethod
@@ -76,6 +73,7 @@ class RelatedSegmentsFilter(OpenPechaModel):
     text_id: str | None = Field(default=None, description="Filter related segments by text ID")
     edition_id: str | None = Field(default=None, description="Filter related segments by edition ID")
     language: LanguageFilter | None = Field(default=None, description="Filter related segments by text language")
+    license: list[LicenseType] = Field(default=[], description="Repeat the parameter to match any of several licenses.")
 
 
 class DirectRelatedSegmentsQueryParams(PaginationParams, RelatedSegmentsFilter):
@@ -90,6 +88,11 @@ class EditionRequestModel(OpenPechaModel):
     excerpt_of: ExcerptSource | None = Field(
         default=None, description="For type 'excerpt': the edition and its ordered spans that make up the content"
     )
+    transliteration_of: TransliterationSource | None = Field(
+        default=None,
+        description="For type 'transliteration': the critical edition of the same text that it renders. "
+        "Each segment's reference must name a segment of that edition.",
+    )
 
     @model_validator(mode="after")
     def validate_content_source(self) -> Self:
@@ -99,6 +102,18 @@ class EditionRequestModel(OpenPechaModel):
             raise ValueError("Editions of type 'excerpt', and only they, take excerpt_of")
         if self.excerpt_of is not None and (self.segmentation or self.pagination):
             raise ValueError("Excerpt editions take their annotations from their source edition")
+        return self
+
+    @model_validator(mode="after")
+    def validate_transliteration(self) -> Self:
+        if (self.transliteration_of is not None) != (self.metadata.type is EditionType.TRANSLITERATION):
+            raise ValueError("Editions of type 'transliteration', and only they, take transliteration_of")
+        if self.transliteration_of is None:
+            return self
+        if self.segmentation is None or self.pagination is not None:
+            raise ValueError("Transliteration editions take a segmentation and no pagination")
+        if any(segment.reference is None for segment in self.segmentation.segments):
+            raise ValueError("Every transliteration segment needs the reference of the source segment it renders")
         return self
 
     @model_validator(mode="after")
@@ -133,10 +148,3 @@ class LanguageCreateRequest(OpenPechaModel):
 
 class ApplicationCreateRequest(OpenPechaModel):
     name: NonEmptyStr
-
-
-class SegmentsQueryParams(OpenPechaModel):
-    search_type: str = Field(default="semantic", description="Type of segment search")
-    limit: int = Field(default=10, ge=1, le=100, description="Maximum number of results")
-    return_text: bool = Field(default=True, description="Include text content")
-    title: str | None = Field(None, description="Filter by title")

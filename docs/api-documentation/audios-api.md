@@ -1,13 +1,6 @@
 # Audios API Documentation
 
-An audio is one performance of a text: one artist (or group, or AI) and one take. It sits at the same level as a written text. Like a translation, it belongs to the Work of the text it recites, and it names that text. Its files are [recordings](recordings-api.md), for example a version without music and a version with music.
-
-## Concepts
-
-- **Recited text**: Every audio recites exactly one text, chosen when the audio is created. It cannot change. To recite another text, create another audio. The audio belongs to that text's Work.
-- **No edition needed**: An audio needs only its text. A recording links to an edition later, when cues are added.
-- **Performers**: Credited through the same `contributions` shape used by texts. Every contribution must have role `narrator`, `singer`, or `musician`, and points to one person or AI.
-- **One performance**: A second take by the same artist is a new audio. Versions of the same take are recordings of one audio.
+An `Audio` represents one take of a text, whether narrated, chanted, or sung. It belongs to the text’s Work. Versions of the same take, such as mixes with and without music, are separate recordings. Each recording identifies the edition it follows. [Recordings API](recordings-api.md)
 
 ## Authentication
 
@@ -73,7 +66,7 @@ Error responses:
 GET /v2/texts/{text_id}/audios
 ```
 
-Returns every audio that recites the text, ordered by ID. A text with no audio returns `[]`; `404` means the text does not exist.
+Returns all audio records for the text, ordered by ID. A text with no audio returns `[]`; `404` means the text does not exist.
 
 ## Get Audio
 
@@ -126,13 +119,13 @@ DELETE /v2/audios/{audio_id}
 
 Deletes the audio, its contributions, and its title, returning `204 No Content`. Persons and the recited text stay.
 
-An audio with recordings cannot be deleted: the request fails with `409 Conflict`. Delete its recordings first.
+An Audio with recordings cannot be deleted: the request fails with `409 Conflict`. Delete its recordings first.
 
-Deleting a text fails with `409 Conflict` while an audio recites it.
+Deleting a text fails with `409 Conflict` while an Audio recites it.
 
 ## Developer Notes
 
 - Routers: `routers/audios.py`; the text-scoped list and create routes live in `routers/texts.py`.
 - Models: `models/audio.py` and `models/contribution.py`.
-- Database: `database/audio_database.py`, with the shared `Contribution` queries in `database/contribution_database.py`.
-- Graph: `(:Audio)-[:AUDIO_OF]->(:Work)` and `(:Audio)-[:RECITATION_OF]->(:Text)`. The Work is taken from the recited text when the audio is created, and a trigger keeps the two in agreement. Title, language, license, and contributions use the same relationships as on a text.
+- Database: `database/audio.py`, with the shared `Contribution` queries in `database/contribution.py`.
+- Follow `(:Audio)-[:RECITATION_OF]->(:Text)-[:TEXT_OF]->(:Work)` to find the Work. Title, language, license, and contributions use the same relationships as on a text.

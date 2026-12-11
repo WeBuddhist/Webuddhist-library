@@ -1,36 +1,23 @@
-import logging
-from typing import TYPE_CHECKING, Annotated
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query, status
+from fastapi import APIRouter, Query, status
 
-from dependencies import RequiredAppHeader, get_db
-from exceptions import DataNotFoundError
+from database import category
+from dependencies import ApplicationDep, DatabaseDep
 from models.category import CategoryInput, CategoryOutput, CategoryPatch
 from models.responses import IdResponse
-
-if TYPE_CHECKING:
-    from database import Database
-
-logger = logging.getLogger(__name__)
+from routers.params import CategoryId
 
 router = APIRouter(prefix="/v2/categories", tags=["Categories"])
 
 
-@router.get(
-    "",
-    summary="List categories",
-    description="Retrieve categories for an application.",
-)
+@router.get("", summary="List categories", description="Retrieve categories for an application.")
 async def get_categories(
-    db: Annotated[Database, Depends(get_db)],
-    x_application: RequiredAppHeader,
+    db: DatabaseDep,
+    x_application: ApplicationDep,
     parent_id: Annotated[str | None, Query(description="Filter by parent category ID")] = None,
 ) -> list[CategoryOutput]:
-    """List categories for an application."""
-    if not await db.application.exists(x_application):
-        raise DataNotFoundError(f"Application '{x_application}' not found")
-
-    return await db.category.get_all(application=x_application, parent_id=parent_id)
+    return await category.get_all(db, application=x_application, parent_id=parent_id)
 
 
 @router.get(
@@ -38,61 +25,32 @@ async def get_categories(
     summary="Get category by ID",
     description="Retrieve a single category by its ID for an application.",
 )
-async def get_category_by_id(
-    category_id: str,
-    db: Annotated[Database, Depends(get_db)],
-    x_application: RequiredAppHeader,
-) -> CategoryOutput:
-    """Get a single category by ID."""
-    if not await db.application.exists(x_application):
-        raise DataNotFoundError(f"Application '{x_application}' not found")
-
-    category = await db.category.get_by_id(category_id, application=x_application)
-    if category is None:
-        raise DataNotFoundError(f"Category '{category_id}' not found")
-
-    return category
+async def get_category_by_id(category_id: CategoryId, db: DatabaseDep, x_application: ApplicationDep) -> CategoryOutput:
+    return await category.get(db, category_id, application=x_application)
 
 
 @router.post(
     "",
-    status_code=201,
+    status_code=status.HTTP_201_CREATED,
     summary="Create category",
     description="Create a new category for an application.",
 )
-async def create_category(
-    data: CategoryInput,
-    db: Annotated[Database, Depends(get_db)],
-    x_application: RequiredAppHeader,
-) -> IdResponse:
-    """Create a new category."""
-    if not await db.application.exists(x_application):
-        raise DataNotFoundError(f"Application '{x_application}' not found")
-
-    category_id = await db.category.create(data, application=x_application)
-    return IdResponse(id=category_id)
+async def create_category(data: CategoryInput, db: DatabaseDep, x_application: ApplicationDep) -> IdResponse:
+    return IdResponse(id=await category.create(db, data, application=x_application))
 
 
 @router.patch(
     "/{category_id}",
     summary="Update category localizations",
     description=(
-        "Add or replace title and description localizations of a category. "
-        "Languages sent are added or replaced; languages not sent are kept."
+        "Add or replace title and description localizations of a category. Languages sent are added or "
+        "replaced; languages not sent are kept."
     ),
 )
 async def update_category(
-    category_id: Annotated[str, Path(description="The ID of the category")],
-    data: CategoryPatch,
-    db: Annotated[Database, Depends(get_db)],
-    x_application: RequiredAppHeader,
+    category_id: CategoryId, data: CategoryPatch, db: DatabaseDep, x_application: ApplicationDep
 ) -> CategoryOutput:
-    """Update a category's title and description localizations."""
-    if not await db.application.exists(x_application):
-        raise DataNotFoundError(f"Application '{x_application}' not found")
-
-    logger.info("Updating category %s with: %s", category_id, data.model_dump_json())
-    return await db.category.update(category_id, data, application=x_application)
+    return await category.update(db, category_id, data, application=x_application)
 
 
 @router.delete(
@@ -101,13 +59,5 @@ async def update_category(
     summary="Delete category",
     description="Delete a category and its child categories for an application.",
 )
-async def delete_category(
-    category_id: Annotated[str, Path(description="The ID of the category")],
-    db: Annotated[Database, Depends(get_db)],
-    x_application: RequiredAppHeader,
-) -> None:
-    """Delete a category and its child categories."""
-    if not await db.application.exists(x_application):
-        raise DataNotFoundError(f"Application '{x_application}' not found")
-
-    await db.category.delete(category_id, application=x_application)
+async def delete_category(category_id: CategoryId, db: DatabaseDep, x_application: ApplicationDep) -> None:
+    await category.delete(db, category_id, application=x_application)

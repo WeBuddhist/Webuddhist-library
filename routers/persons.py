@@ -1,96 +1,50 @@
-import logging
-from typing import TYPE_CHECKING, Annotated
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query, status
+from fastapi import APIRouter, Query, status
 
-from catalog_search import CatalogSearchService
-from dependencies import get_catalog_search, get_db
-from exceptions import ServiceUnavailableError
+from database import person as person_database
+from dependencies import CatalogSearchDep, DatabaseDep
+from errors import ServiceUnavailableError
 from models.person import PersonInput, PersonOutput, PersonPatch
 from models.requests import PersonsQueryParams
 from models.responses import IdResponse, PaginatedResponse
-from search_updates import SearchUpdatesDep
-
-if TYPE_CHECKING:
-    from database import Database
-
-logger = logging.getLogger(__name__)
+from routers.params import PersonId
+from search.updates import SearchUpdatesDep
 
 router = APIRouter(prefix="/v2/persons", tags=["Persons"])
 
 
-@router.get(
-    "/{person_id}",
-    summary="Get a person",
-    description="Retrieve a person by their ID.",
-)
-async def get_person(
-    person_id: Annotated[str, Path(description="The ID of the person")],
-    db: Annotated[Database, Depends(get_db)],
-) -> PersonOutput:
-    """Fetch a person by ID."""
-    return await db.person.get(person_id)
+@router.get("/{person_id}", summary="Get a person", description="Retrieve a person by their ID.")
+async def get_person(person_id: PersonId, db: DatabaseDep) -> PersonOutput:
+    return await person_database.get(db, person_id)
 
 
-@router.get(
-    "",
-    summary="List all persons",
-    description="Retrieve a paginated list of persons.",
-)
+@router.get("", summary="List all persons", description="Retrieve a paginated list of persons.")
 async def get_all_persons(
-    params: Annotated[PersonsQueryParams, Query()],
-    db: Annotated[Database, Depends(get_db)],
-    catalog_search: Annotated[CatalogSearchService | None, Depends(get_catalog_search)],
+    params: Annotated[PersonsQueryParams, Query()], db: DatabaseDep, catalog_search: CatalogSearchDep
 ) -> PaginatedResponse[PersonOutput]:
-    """List all persons with optional filtering."""
-    if params.name:
-        if catalog_search is None:
-            raise ServiceUnavailableError("Catalog search is required for person name search")
-        persons = await catalog_search.search_persons(
-            db=db,
-            query=params.name,
-            filters=params,
-            offset=params.offset,
-            limit=params.limit + 1,
-        )
-        return PaginatedResponse.from_items(persons, offset=params.offset, limit=params.limit)
-
-    persons = await db.person.get_all(offset=params.offset, limit=params.limit + 1, filters=params)
+    page = {"filters": params, "offset": params.offset, "limit": params.limit + 1}
+    if not params.name:
+        persons = await person_database.get_all(db, **page)
+    elif catalog_search is None:
+        raise ServiceUnavailableError("Catalog search is required for person name search")
+    else:
+        persons = await catalog_search.search_persons(db=db, query=params.name, **page)
     return PaginatedResponse.from_items(persons, offset=params.offset, limit=params.limit)
 
 
-@router.post(
-    "",
-    status_code=201,
-    summary="Create a person",
-    description="Create a new person.",
-)
-async def create_person(
-    search: SearchUpdatesDep,
-    data: PersonInput,
-    db: Annotated[Database, Depends(get_db)],
-) -> IdResponse:
-    """Create a new person."""
-    logger.info("Creating person: %s", data.model_dump_json())
-    person_id = await db.person.create(data)
+@router.post("", status_code=status.HTTP_201_CREATED, summary="Create a person", description="Create a new person.")
+async def create_person(search: SearchUpdatesDep, data: PersonInput, db: DatabaseDep) -> IdResponse:
+    person_id = await person_database.create(db, data)
     search.schedule("person", person_id)
     return IdResponse(id=person_id)
 
 
-@router.patch(
-    "/{person_id}",
-    summary="Update a person",
-    description="Partially update a person.",
-)
+@router.patch("/{person_id}", summary="Update a person", description="Partially update a person.")
 async def update_person(
-    search: SearchUpdatesDep,
-    person_id: Annotated[str, Path(description="The ID of the person")],
-    data: PersonPatch,
-    db: Annotated[Database, Depends(get_db)],
+    search: SearchUpdatesDep, person_id: PersonId, data: PersonPatch, db: DatabaseDep
 ) -> PersonOutput:
-    """Update a person."""
-    logger.info("Updating person %s with: %s", person_id, data.model_dump_json())
-    person = await db.person.update(person_id, data)
+    person = await person_database.update(db, person_id, data)
     search.schedule("person", person_id)
     return person
 
@@ -101,11 +55,6 @@ async def update_person(
     summary="Delete person",
     description="Delete a person if they are not referenced by contributions.",
 )
-async def delete_person(
-    search: SearchUpdatesDep,
-    person_id: Annotated[str, Path(description="The ID of the person")],
-    db: Annotated[Database, Depends(get_db)],
-) -> None:
-    """Delete a person."""
-    await db.person.delete(person_id)
+async def delete_person(search: SearchUpdatesDep, person_id: PersonId, db: DatabaseDep) -> None:
+    await person_database.delete(db, person_id)
     search.schedule("person", person_id)

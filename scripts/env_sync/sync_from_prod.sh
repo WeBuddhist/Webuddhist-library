@@ -1,16 +1,8 @@
 #!/bin/bash
 # Copy prod data into the testing (or dev) environment. Prod never stops.
 #
-# Runs on the GitHub runner (workflow sync-from-prod.yml) with the AWS CLI and jq, using a role
-# that can read prod but write only to the target. Steps:
-#   1. Snapshot the prod Neo4j root disk.
-#   2. Copy prod S3 files to the target bucket.
-#   3. Make a volume from the snapshot and attach it to the target Neo4j host.
-#   4. Save the target's own API keys and stop the target API (api_before_sync.sh), then load the
-#      prod database into the target Neo4j (neo4j_load_snapshot.sh).
-#   5. Detach and delete the volume and the snapshot.
-#   6. Install constraints and triggers, swap prod's API keys for the saved ones, run pending
-#      upgrades, rebuild the target's search indexes, start the API (api_after_sync.sh).
+# Run by sync-from-prod.yml with the AWS CLI, jq and a role that reads prod and writes to the target.
+# See "Refresh testing (or dev) from prod" in README.md for the restore sequence.
 #
 # Required environment:
 #   TARGET                    testing | dev
@@ -20,10 +12,6 @@
 #   TARGET_NEO4J_INSTANCE_ID  must carry the tag env=$TARGET
 #   TARGET_API_INSTANCE_ID    must carry the tag env=$TARGET
 #   TARGET_S3_BUCKET
-# Optional:
-#   APP_DIR (/opt/openpecha-backend), SERVICE_NAME (openpecha-api), NEO4J_CONTAINER (neo4j),
-#   PROD_NEO4J_DATA_PATH (/var/lib/docker/volumes/neo4j_data/_data),
-#   S3_SYNC_PREFIXES ("base_texts recordings objects"), KEEP_SNAPSHOT (false)
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -64,28 +52,8 @@ prod_neo4j=$(instance "$PROD_NEO4J_INSTANCE_ID")
 prod_volume=$(jq -r '.RootDeviceName as $r | .BlockDeviceMappings[] | select(.DeviceName == $r) | .Ebs.VolumeId' <<<"$prod_neo4j")
 [ -n "$prod_volume" ] || fail "could not find the root volume of $PROD_NEO4J_INSTANCE_ID"
 
-# --- run a script on an instance over SSM and wait for it (no 100 s waiter limit) ---
-ssm_run() { # <instance> <script file> [args...]
-  local instance=$1 file=$2 cmd status
-  shift 2
-  # Write the script to a file first: with `bash -s`, any child that reads stdin would eat the script.
-  cmd="f=\$(mktemp) && cat >\"\$f\" <<'ENV_SYNC_SCRIPT'"$'\n'"$(cat "$file")"$'\n'"ENV_SYNC_SCRIPT"$'\n'
-  cmd+="bash \"\$f\" $(printf '%q ' "$@"); rc=\$?; rm -f \"\$f\"; exit \$rc"
-  jq -n --arg c "$cmd" '{commands: [$c], executionTimeout: ["3600"]}' >/tmp/ssm_params.json
-  local id
-  id=$(aws ssm send-command --instance-ids "$instance" --document-name AWS-RunShellScript \
-    --parameters file:///tmp/ssm_params.json --query Command.CommandId --output text)
-  log "SSM $id on $instance: $(basename "$file") $*"
-  for _ in $(seq 1 400); do
-    sleep 10
-    status=$(aws ssm get-command-invocation --command-id "$id" --instance-id "$instance" \
-      --query Status --output text 2>/dev/null || echo Pending)
-    case "$status" in Pending | InProgress | Delayed) continue ;; *) break ;; esac
-  done
-  aws ssm get-command-invocation --command-id "$id" --instance-id "$instance" \
-    --query '[StandardOutputContent, StandardErrorContent]' --output text || true
-  [ "$status" = "Success" ] || fail "SSM command on $instance ended with status $status"
-}
+# shellcheck source=../ssm.sh
+source "$HERE/../ssm.sh"
 
 oneline() { # <instance> <command...> as a script
   local instance=$1 f
@@ -156,7 +124,7 @@ ssm_run "$TARGET_API_INSTANCE_ID" "$HERE/api_before_sync.sh" "$APP_DIR" "$SERVIC
   "$(base64 <"$HERE/api_keys.py" | tr -d '\n')"
 ssm_run "$TARGET_NEO4J_INSTANCE_ID" "$HERE/neo4j_load_snapshot.sh" "$volume" "$PROD_NEO4J_DATA_PATH" "$NEO4J_CONTAINER"
 
-# --- 5. volume and snapshot go away now (cleanup also does this after a failure) ---
+# --- 5. release the temporary volume ---
 aws ec2 detach-volume --volume-id "$volume" >/dev/null
 aws ec2 wait volume-available --volume-ids "$volume"
 aws ec2 delete-volume --volume-id "$volume"

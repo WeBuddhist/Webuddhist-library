@@ -1,10 +1,8 @@
-# pylint: disable=redefined-outer-name
 """Integration tests for DELETE endpoints and graph cleanup behavior."""
-
 import pytest
 
+from database import api_key, text
 from identifier import generate_id
-
 
 APPLICATION_HEADER = {"X-Application": "test_application"}
 
@@ -130,7 +128,7 @@ class TestReferenceDeletes:
         response = await client.delete(f"/v2/languages/{code}")
 
         assert response.status_code == 409
-        assert "HAS_LANGUAGE" in response.json()["error"]
+        assert "HAS_LANGUAGE" in response.json()["detail"]
         assert await _scalar(test_database, "RETURN EXISTS { (:Language {code: $code}) }", code=code) is True
 
     async def test_delete_unused_application(self, client, test_database):
@@ -158,7 +156,7 @@ class TestReferenceDeletes:
         response = await client.delete(f"/v2/applications/{name}")
 
         assert response.status_code == 409
-        assert "category" in response.json()["error"].lower()
+        assert "category" in response.json()["detail"].lower()
         assert await _scalar(test_database, "RETURN EXISTS { (:Application {id: $name}) }", name=name) is True
 
     async def test_delete_application_conflicts_with_tag_or_api_key(self, client, test_database):
@@ -174,16 +172,16 @@ class TestReferenceDeletes:
         response = await client.delete(f"/v2/applications/{tag_app}")
 
         assert response.status_code == 409
-        assert "tag" in response.json()["error"].lower()
+        assert "tag" in response.json()["detail"].lower()
 
         key_app = f"app{generate_id()[:6].lower()}"
         assert (await client.post("/v2/applications", json={"name": key_app})).status_code == 201
-        await test_database.api_key.create(generate_id(), "Delete endpoint test key", "delete-test@example.com", key_app)
+        await api_key.create(test_database, generate_id(), "Delete endpoint test key", "delete-test@example.com", key_app)
 
         response = await client.delete(f"/v2/applications/{key_app}")
 
         assert response.status_code == 409
-        assert "api key" in response.json()["error"].lower()
+        assert "api key" in response.json()["detail"].lower()
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -217,7 +215,7 @@ class TestPersonAndCategoryDeletes:
         response = await client.delete(f"/v2/persons/{person_id}")
 
         assert response.status_code == 409
-        assert "contribution" in response.json()["error"].lower()
+        assert "contribution" in response.json()["detail"].lower()
         assert await _scalar(test_database, "RETURN EXISTS { (:Person {id: $person_id}) }", person_id=person_id) is True
 
     async def test_delete_category_conflicts_when_work_depends_on_descendant(self, client, test_database):
@@ -244,12 +242,12 @@ class TestPersonAndCategoryDeletes:
         assert grandchild_response.status_code == 201
         grandchild_id = grandchild_response.json()["id"]
         text_id = await _create_text(client, person_id, category_id=grandchild_id)
-        work_id = await test_database.text.get_work_id(text_id)
+        work_id = await text.get_work_id(test_database, text_id)
 
         response = await client.delete(f"/v2/categories/{parent_id}", headers=APPLICATION_HEADER)
 
         assert response.status_code == 409
-        assert "work" in response.json()["error"].lower()
+        assert "work" in response.json()["detail"].lower()
         assert await _scalar(test_database, "RETURN EXISTS { (:Category {id: $id}) }", id=parent_id) is True
         assert await _scalar(test_database, "RETURN EXISTS { (:Category {id: $id}) }", id=child_id) is True
         assert await _scalar(test_database, "RETURN EXISTS { (:Category {id: $id}) }", id=grandchild_id) is True
@@ -285,7 +283,7 @@ class TestTextDeletes:
     async def test_delete_text_removes_owned_work(self, client, test_database):
         person_id = await _create_person(client)
         text_id = await _create_text(client, person_id)
-        work_id = await test_database.text.get_work_id(text_id)
+        work_id = await text.get_work_id(test_database, text_id)
 
         response = await client.delete(f"/v2/texts/{text_id}")
 
@@ -314,7 +312,7 @@ class TestTextDeletes:
         response = await client.delete(f"/v2/texts/{text_id}")
 
         assert response.status_code == 409
-        assert "edition" in response.json()["error"].lower()
+        assert "edition" in response.json()["detail"].lower()
         assert await _scalar(test_database, "RETURN EXISTS { (:Text {id: $text_id}) }", text_id=text_id) is True
 
     async def test_delete_text_conflicts_when_other_text_points_to_it(self, client, test_database):
@@ -325,7 +323,7 @@ class TestTextDeletes:
         response = await client.delete(f"/v2/texts/{root_id}")
 
         assert response.status_code == 409
-        assert "translation" in response.json()["error"].lower()
+        assert "translation" in response.json()["detail"].lower()
         assert await _scalar(test_database, "RETURN EXISTS { (:Text {id: $text_id}) }", text_id=root_id) is True
 
     async def test_delete_text_conflicts_when_commentary_points_to_it(self, client, test_database):
@@ -336,7 +334,7 @@ class TestTextDeletes:
         response = await client.delete(f"/v2/texts/{root_id}")
 
         assert response.status_code == 409
-        assert "commentary" in response.json()["error"].lower()
+        assert "commentary" in response.json()["detail"].lower()
         assert await _scalar(test_database, "RETURN EXISTS { (:Text {id: $text_id}) }", text_id=root_id) is True
 
     async def test_delete_translation_preserves_shared_work_and_tags(self, client, test_database):
@@ -346,7 +344,7 @@ class TestTextDeletes:
         tag_id = tag_response.json()["id"]
         root_id = await _create_text(client, person_id, language="bo", title=_unique("Root"), tag_ids=[tag_id])
         translation_id = await _create_text(client, person_id, title=_unique("Translation"), translation_of=root_id)
-        work_id = await test_database.text.get_work_id(root_id)
+        work_id = await text.get_work_id(test_database, root_id)
 
         response = await client.delete(f"/v2/texts/{translation_id}")
 
@@ -372,16 +370,10 @@ class TestExistingDeleteCascades:
         tag_id = tag_response.json()["id"]
         text_id = await _create_text(client, person_id)
         await client.post(f"/v2/texts/{text_id}/tags/{tag_id}")
-        segment_id = _unique("seg")
-        async with test_database.get_session() as session:
-            await session.run(
-                """
-                CREATE (sgn:Segmentation {id: $segmentation_id})
-                CREATE (:Segment {id: $segment_id})-[:SEGMENT_OF]->(sgn)
-                """,
-                segmentation_id=f"{segment_id}_segmentation",
-                segment_id=segment_id,
-            )
+        edition_id = await _create_diplomatic_edition(client, text_id)
+        await _create_segmentation(client, edition_id, [(0, 5)])
+        segments = await client.get(f"/v2/editions/{edition_id}/segmentation/segments")
+        segment_id = segments.json()["items"][0]["id"]
         assert (await client.post(f"/v2/segments/{segment_id}/tags/{tag_id}")).status_code == 204
 
         response = await client.delete(f"/v2/tags/{tag_id}", headers=APPLICATION_HEADER)

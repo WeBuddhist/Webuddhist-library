@@ -1,23 +1,24 @@
 from typing import Annotated
 
-from pydantic import MISSING, AfterValidator, Field
+from pydantic import MISSING, Field, ValidateAs
 
 from .base import LocalizedString, NonEmptyStr, OpenPechaModel, PatchModel
-from .contribution import ContributionInputItem, ContributionOutputItem
-from .enums import AUDIO_ROLES, LicenseType
+from .contribution import AIContribution, ContributionOutputItem, PersonContributionInput
+from .enums import ContributorRole, LicenseType, PerformerRole
+
+_Role = Annotated[ContributorRole, ValidateAs(PerformerRole, ContributorRole)]
 
 
-def _validate_performer_roles(contributions: list[ContributionInputItem]) -> list[ContributionInputItem]:
-    """An Audio credits the people or AI performing the text, so only performer roles are accepted."""
-    other_roles = sorted({c.role for c in contributions if c.role not in AUDIO_ROLES})
-    if other_roles:
-        raise ValueError(f"Audio contributions must have role {', '.join(AUDIO_ROLES)}, got: {', '.join(other_roles)}")
-    return contributions
+class PersonPerformer(PersonContributionInput, from_attributes=True):
+    role: _Role
 
 
-PerformerContributions = Annotated[
-    list[ContributionInputItem], Field(min_length=1), AfterValidator(_validate_performer_roles)
-]
+class AIPerformer(AIContribution, from_attributes=True):
+    role: _Role
+
+
+type Performer = Annotated[PersonPerformer | AIPerformer, Field(discriminator="type")]
+PerformerContributions = Annotated[list[Performer], Field(min_length=1)]
 
 
 class AudioBase(OpenPechaModel):

@@ -1,16 +1,17 @@
-# ruff: noqa: ANN001, S101
 """Excerpt editions: a text served through spans of another edition, without copying content."""
-
 import json
 
 import pytest
+from neo4j.exceptions import ClientError
 
+from database import person as person_database
+from database import migrations, text
 from database.content_state import read_state
 from identifier import generate_id
-from main import create_app
 from models.base import LocalizedString
 from models.person import PersonInput
 from models.text import TextInput
+from tests.helpers import create_unauthenticated_app
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -19,7 +20,7 @@ SECTIONS = [(0, 5), (5, 10), (10, 16)]
 
 
 async def _text(db, title: str, part_of: str | None = None) -> str:
-    return await db.text.create(TextInput(title={"en": title}, language="en", category_id="category", part_of=part_of))
+    return await text.create(db, TextInput(title={"en": title}, language="en", category_id="category", part_of=part_of))
 
 
 async def _stored(client, text_id: str, content: str, sections: list[tuple[int, int]]) -> str:
@@ -156,9 +157,11 @@ async def test_spans_join_in_listed_order(client, test_database):
     assert response.status_code == 201, response.text
     edition = response.json()["id"]
     assert await _content(client, edition) == "Three.One. "
+    assert await _content(client, edition, span_start=4, span_end=8) == "e.On"
+    assert await _content(client, edition, span_start=4) == "Three.One. "
+    assert await _content(client, edition, span_end=8) == "Three.One. "
     assert _lines(await _segments(client, edition)) == [(0, 6), (6, 11)]
-    async with test_database.get_session() as session:
-        assert (await session.execute_read(read_state, edition)).length == 11
+    assert (await test_database.read(read_state, edition)).length == 11
 
 
 async def test_part_of_a_part_is_stored_as_spans_of_the_source(client, test_database):
@@ -200,13 +203,14 @@ UNPROJECTED_READS = {
     "/alignments": "not projected yet",
     "/alignments/{target_edition_id}": "not projected yet",
     "/pagination": "not projected yet",
+    "/transliterations": "an excerpt cannot be a transliteration source, so it has none",
 }
 
 
 async def test_every_edition_read_is_projected_or_listed_as_not(client, test_database):
     routes = {
         path.split("}", 1)[1]
-        for path, operations in create_app(testing=True).openapi()["paths"].items()
+        for path, operations in create_unauthenticated_app().openapi()["paths"].items()
         if "get" in operations and path.startswith("/v2/editions/{")
     }
     assert routes == PROJECTED_READS | UNPROJECTED_READS.keys()
@@ -230,8 +234,8 @@ async def test_every_edition_read_is_projected_or_listed_as_not(client, test_dat
 
 async def test_source_edits_flow_into_content_spans_and_cues(client, test_database):
     _, source, part, edition = await _part(client, test_database)
-    person = await test_database.person.create(
-        PersonInput(name=LocalizedString({"en": "Singer"}), bdrc=f"P{generate_id()[:8]}")
+    person = await person_database.create(
+        test_database, PersonInput(name=LocalizedString({"en": "Singer"}), bdrc=f"P{generate_id()[:8]}")
     )
     audio = await client.post(
         f"/v2/texts/{part}/audios", json={"contributions": [{"type": "person", "id": person, "role": "singer"}]}
@@ -250,8 +254,7 @@ async def test_source_edits_flow_into_content_spans_and_cues(client, test_databa
         assert await _content(client, edition) == content
         assert (await client.get(f"/v2/editions/{edition}")).json()["excerpt_of"]["spans"] == [_span(*span)]
         assert [(cue["span"]["start"], cue["span"]["end"]) for cue in (await client.get(cues_url)).json()] == cue_spans
-        async with test_database.get_session() as session:
-            assert (await session.execute_read(read_state, edition)).length == len(content)
+        assert (await test_database.read(read_state, edition)).length == len(content)
 
     assert (await _patch(client, source, {"type": "insert", "position": 6, "text": "X"})).status_code == 204
     await assert_part("TXwo. ", (5, 11), [(0, 4), (4, 6)])
@@ -263,6 +266,28 @@ async def test_source_edits_flow_into_content_spans_and_cues(client, test_databa
     await assert_part("Xwo. ", (10, 15), [(0, 3), (3, 5)])
     assert await _content(client, source) == "Zero. One.Xwo. Three."
 
+    # The slice keeps its bounds, but the replacement fully covers the second cue.
+    assert (await _patch(client, source, {"type": "replace", "start": 13, "end": 15, "text": "!?"})).status_code == 204
+    await assert_part("Xwo!?", (10, 15), [(0, 3)])
+
+
+async def test_replace_across_adjacent_excerpt_slices_clips_only_ranged_notes(client, test_database):
+    source = await _stored(client, await _text(test_database, "Whole"), "abcdefghijkl", [(0, 4), (4, 8), (8, 12)])
+    excerpt = await _excerpt(client, await _text(test_database, "Selection"), source, (2, 6), (6, 10))
+    assert excerpt.status_code == 201, excerpt.text
+    base = f"/v2/editions/{source}"
+    notes = [{"span": _span(2, 6), "text": "left"}, {"span": _span(6, 10), "text": "right"}]
+    assert (await client.post(f"{base}/durchens", json=notes)).status_code == 201
+    assert (await client.post(f"{base}/yigchungs", json=[{"span": _span(2, 6)}])).status_code == 201
+
+    response = await _patch(client, source, {"type": "replace", "start": 4, "end": 8, "text": "XY"})
+    assert response.status_code == 204, response.text
+    assert await _content(client, excerpt.json()["id"]) == "cdXYij"
+    assert [mark["span"] for mark in (await client.get(f"{base}/yigchungs")).json()] == [_span(2, 6)]
+    assert {note["text"]: note["span"] for note in (await client.get(f"{base}/durchens")).json()} == {
+        "left": _span(2, 4), "right": _span(6, 8),
+    }
+
 
 async def test_edit_that_would_remove_a_span_is_rejected(client, test_database):
     _, source, _, edition = await _part(client, test_database)
@@ -272,6 +297,14 @@ async def test_edit_that_would_remove_a_span_is_rejected(client, test_database):
     assert response.status_code == 409
     assert await _content(client, source) == WHOLE
     assert await _content(client, edition) == "Two. "
+
+
+async def test_identical_source_replacement_preserves_excerpt_slice(client, test_database):
+    _, source, _, edition = await _part(client, test_database)
+    response = await _patch(client, source, {"type": "replace", "start": 5, "end": 10, "text": WHOLE[5:10]})
+    assert response.status_code == 204, response.text
+    assert await _content(client, edition) == WHOLE[5:10]
+    assert (await client.get(f"/v2/editions/{edition}")).json()["excerpt_of"]["spans"] == _spans((5, 10))
 
 
 async def test_excerpt_edition_rejects_its_own_annotations_and_content_writes(client, test_database):
@@ -306,6 +339,69 @@ async def test_deletes_keep_excerpt_editions_resolvable(client, test_database):
     async with test_database.get_session() as session:
         record = await (await session.run("MATCH (n:Span) RETURN count(n) AS count")).single()
     assert record["count"] == 0
+
+
+async def test_edition_content_keys_and_migration_audit(client, test_database):
+    _, source, _, excerpt = await _part(client, test_database)
+    assert (await test_database.read(read_state, source)).object_key
+    assert (await test_database.read(read_state, excerpt)).object_key is None
+
+    audit = migrations.AUDITS["enforce_excerpt_edition"]
+    async with test_database.get_session() as session, await session.begin_transaction() as tx:
+        assert await (await tx.run(audit)).value() == []
+        await tx.run("""
+            MATCH (s:Edition {id: $source}), (e:Edition {id: $excerpt})
+            SET e.content_key = s.content_key REMOVE s.content_key
+        """, source=source, excerpt=excerpt)
+        assert set(await (await tx.run(audit)).value()) == {source, excerpt}
+        await tx.rollback()
+
+
+async def test_source_can_become_an_excerpt_only_after_its_dependents_are_gone(client, test_database):
+    text_id = await _text(test_database, "Source")
+    response = await client.post(
+        f"/v2/texts/{text_id}/editions", json={"metadata": {"type": "collated"}, "content": WHOLE}
+    )
+    assert response.status_code == 201, response.text
+    source = response.json()["id"]
+    target = await _stored(client, await _text(test_database, "New source"), WHOLE, SECTIONS)
+    excerpt = await _excerpt(client, await _text(test_database, "Selection"), source, (5, 10))
+    assert excerpt.status_code == 201, excerpt.text
+    dependent = excerpt.json()["id"]
+
+    convert = """
+        MATCH (e:Edition {id: $source})-[kind:HAS_TYPE]->(), (target:Edition {id: $target}),
+              (excerpt:EditionType {name: 'excerpt'})
+        DELETE kind
+        REMOVE e.content_key
+        CREATE (e)-[:HAS_TYPE]->(excerpt), (e)-[:EXCERPT_OF]->(target),
+               (:Span {start: 0, end: e.content_length, index: 0})-[:SPAN_OF]->(e)
+    """
+    with pytest.raises(ClientError, match="enforce_edition_excerpt_of_when_2_max_zero"):
+        await test_database.query(convert, write=True, source=source, target=target)
+    assert await _content(client, dependent) == "Two. "
+
+    assert (await client.delete(f"/v2/editions/{dependent}")).status_code == 204
+    await test_database.query(convert, write=True, source=source, target=target)
+    assert await _content(client, source) == WHOLE
+
+
+async def test_renaming_excerpt_type_rechecks_its_editions(client, test_database):
+    _, _, _, excerpt = await _part(client, test_database)
+    with pytest.raises(ClientError, match="enforce_edition_has_type_when_[12]"):
+        await test_database.query("MATCH (t:EditionType {name: 'excerpt'}) SET t.name = 'collated'", write=True)
+    assert await _content(client, excerpt) == "Two. "
+
+
+@pytest.mark.parametrize(("edit", "rule"), [
+    ("MATCH (e)-[r:EXCERPT_OF]->() DELETE r", "enforce_edition_excerpt_of_when_1"),
+    ("MATCH (s:Span)-[:SPAN_OF]->(e) DETACH DELETE s", "enforce_span_span_of_per_edition_when_1"),
+])
+async def test_excerpt_cannot_lose_its_source_or_last_span(client, test_database, edit, rule):
+    _, _, _, excerpt = await _part(client, test_database)
+    with pytest.raises(ClientError, match=f"{rule}.*{excerpt}"):
+        await test_database.query(f"MATCH (e:Edition {{id:$id}}) {edit}", write=True, id=excerpt)
+    assert await _content(client, excerpt) == "Two. "
 
 
 async def test_invalid_excerpt_editions_are_rejected(client, test_database):

@@ -3,14 +3,15 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from opensearchpy.serializer import JSONSerializer
 from opensearchpy.exceptions import RequestError
+from opensearchpy.serializer import JSONSerializer
 
-import search_client
-from catalog_search import CatalogSearchService
-from content_search import ContentSearchService
-from exceptions import InvalidRequestError
-from search_client import SearchIndex
+import search.client as search_client
+from config import Settings
+from errors import InvalidRequestError
+from search.catalog import CatalogSearchService
+from search.client import SearchIndex
+from search.content import ContentSearchService
 
 
 def transport_for_bulk(responder=None):
@@ -105,14 +106,36 @@ async def test_bulk_exhausts_bounded_retries(monkeypatch):
     client.indices.refresh.assert_not_awaited()
 
 
+@pytest.mark.parametrize(("size", "expected"), [
+    (2, [[0, 1], [2, 3], [4]]),
+    (-1, [[0, 1, 2, 3, 4]]),
+])
+async def test_scroll_groups_hits_and_forwards_requested_size(monkeypatch, size, expected):
+    async def scan(_client, **kwargs):
+        assert kwargs["size"] == size
+        for i in range(5):
+            yield {"_id": i}
+
+    monkeypatch.setattr(search_client, "async_scan", scan)
+    pages = [page async for page in SearchIndex(None, "test").pages({"size": size})]
+    assert pages == [[{"_id": i} for i in group] for group in expected]
+
+
 @pytest.mark.parametrize("ending", ["exhausted", "early", "error", "cancelled"])
 async def test_scroll_context_is_released_for_every_exit(ending):
     import asyncio
     from contextlib import aclosing
+
     from opensearchpy.exceptions import OpenSearchException
 
     client = SimpleNamespace(
-        search=AsyncMock(return_value={"_scroll_id": "first", "hits": {"hits": [{"_id": "a"}]}}),
+        search=AsyncMock(
+            return_value={
+                "_scroll_id": "first",
+                "_shards": {"successful": 1, "skipped": 0, "total": 1},
+                "hits": {"hits": [{"_id": "a"}]},
+            }
+        ),
         scroll=AsyncMock(return_value={"_scroll_id": "second", "hits": {"hits": []}}),
         clear_scroll=AsyncMock(),
     )
@@ -122,7 +145,7 @@ async def test_scroll_context_is_released_for_every_exit(ending):
         client.scroll.side_effect = asyncio.CancelledError()
 
     async def consume():
-        async with aclosing(SearchIndex(client, "index").pages({"query": {"match_all": {}}})) as pages:
+        async with aclosing(SearchIndex(client, "index").pages({"size": 1, "query": {"match_all": {}}})) as pages:
             assert await anext(pages) == [{"_id": "a"}]
             if ending == "early":
                 return
@@ -134,23 +157,30 @@ async def test_scroll_context_is_released_for_every_exit(ending):
             await consume()
     else:
         await consume()
-    client.clear_scroll.assert_awaited_once_with(body={"scroll_id": ["second" if ending == "exhausted" else "first"]})
+    client.clear_scroll.assert_awaited_once_with(
+        body={"scroll_id": ["second" if ending == "exhausted" else "first"]}, ignore=(404,)
+    )
     if ending == "early":
         client.scroll.assert_not_awaited()
 
 
-async def test_scroll_cleanup_failure_preserves_original_error(caplog):
+async def test_scroll_cleanup_failure_surfaces_from_async_scan():
     from opensearchpy.exceptions import OpenSearchException
 
     client = SimpleNamespace(
-        search=AsyncMock(return_value={"_scroll_id": "one", "hits": {"hits": [{}]}}),
+        search=AsyncMock(
+            return_value={
+                "_scroll_id": "one",
+                "_shards": {"successful": 1, "skipped": 0, "total": 1},
+                "hits": {"hits": [{}]},
+            }
+        ),
         scroll=AsyncMock(side_effect=ValueError("original")),
         clear_scroll=AsyncMock(side_effect=OpenSearchException("cleanup")),
     )
-    with pytest.raises(ValueError, match="original"):
-        async for _ in SearchIndex(client, "index").pages({}):
+    with pytest.raises(OpenSearchException, match="cleanup"):
+        async for _ in SearchIndex(client, "index").pages({"size": 1}):
             pass
-    assert "Unable to clear search scroll" in caplog.text
 
 
 @pytest.mark.parametrize("mapping", [{}, {"projection_version": 1}])
@@ -246,14 +276,16 @@ async def test_search_auth_configuration(monkeypatch, mode):
     app = web.Application()
     app.router.add_head("/content-search", index_exists)
     async with TestServer(app) as server:
-        async with search_client.create_search_client(
-            endpoint=str(server.make_url("/")),
-            region="ap-southeast-1",
-            auth_mode=mode,
-            username="reader",
-            password="password",
-            max_retries=0,
-        ) as client:
+        config = Settings(
+            opensearch_endpoint=str(server.make_url("/")),
+            aws_region="ap-southeast-1",
+            opensearch_auth_mode=mode,
+            opensearch_username="reader",
+            opensearch_password="password",
+        )
+        async with search_client.create_search_client(config) as client:
+            assert client.transport.max_retries == 3
+            assert client.transport.get_connection().timeout == 120
             assert await client.indices.exists(index="content-search")
 
     headers = received[0]
@@ -272,7 +304,6 @@ async def test_search_auth_configuration(monkeypatch, mode):
     "endpoint,mode,match",
     [
         ("", "none", "ENDPOINT is required"),
-        ("http://test", "unsupported", "Unsupported"),
         ("http://test", "aws", "AWS credentials"),
     ],
 )
@@ -280,5 +311,13 @@ def test_search_auth_configuration_errors(monkeypatch, endpoint, mode, match):
     monkeypatch.setattr(
         search_client.botocore.session, "get_session", lambda: SimpleNamespace(get_credentials=lambda: None)
     )
+    config = Settings(opensearch_endpoint=endpoint, aws_region="test", opensearch_auth_mode=mode)
     with pytest.raises(InvalidRequestError, match=match):
-        search_client.create_search_client(endpoint=endpoint, region="test", auth_mode=mode)
+        search_client.create_search_client(config)
+
+
+def test_unsupported_search_auth_mode_is_rejected_at_startup():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="opensearch_auth_mode"):
+        Settings(opensearch_auth_mode="unsupported")

@@ -1,4 +1,3 @@
-# pylint: disable=redefined-outer-name
 """
 Integration tests for v2/editions endpoints using real Neo4j test instance.
 
@@ -21,11 +20,14 @@ Requires environment variables:
 - NEO4J_TEST_URI: Neo4j test instance URI
 - NEO4J_TEST_PASSWORD: Password for test instance
 """
-
 import logging
 from datetime import UTC, datetime, timedelta
 
 import pytest
+
+from database import edition, person
+from database import text as text_database
+from database.annotation import note
 from database.content_state import read_state
 from identifier import generate_id
 from models.annotation import Page, PaginationInput, Span, Volume
@@ -33,8 +35,9 @@ from models.base import LocalizedString
 from models.contribution import PersonContributionInput
 from models.edition import EditionInput, EditionType
 from models.enums import ContributorRole
-from models.text import TextInput
 from models.person import PersonInput
+from models.text import TextInput
+
 logger = logging.getLogger(__name__)
 
 
@@ -53,7 +56,7 @@ class TestEditionsEndpoints:
 
     async def _create_test_person(self, db, person_data: PersonInput) -> str:
         """Helper to create a test person in the database"""
-        return await db.person.create(person_data)
+        return await person.create(db, person_data)
 
     async def _create_test_text(self, db, person_id, title: LocalizedString | None = None):
         """Helper to create a test text"""
@@ -65,7 +68,7 @@ class TestEditionsEndpoints:
             language="bo",
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
         )
-        return await db.text.create(text_data)
+        return await text_database.create(db, text_data)
 
     async def _create_test_edition(self, client, text_id, content="Sample text content", edition_type=EditionType.DIPLOMATIC, bdrc=None):
         """Helper to create a edition via API (uses injected storage)"""
@@ -114,7 +117,7 @@ class TestGetEditionContent(TestEditionsEndpoints):
         response = await client.get("/v2/editions/non-existent-id/content")
 
         assert response.status_code == 404
-        assert "error" in response.json()
+        assert "detail" in response.json()
 
     async def test_get_content_with_span(self, client, test_database, test_person_data):
         """Test content retrieval with span parameters"""
@@ -149,8 +152,7 @@ class TestGetEditionContent(TestEditionsEndpoints):
 
         assert response.status_code == 200
         data = response.json()
-        async with test_database.get_session() as session:
-            state = await session.execute_read(read_state, edition_id)
+        state = await test_database.read(read_state, edition_id)
         assert data["url"] == f"https://mock-s3.example.com/{state.object_key}?signed=1&expires_in=3600"
         expires_at = datetime.fromisoformat(data["expires_at"])
         assert before + timedelta(seconds=3600) <= expires_at <= datetime.now(UTC) + timedelta(seconds=3600)
@@ -180,13 +182,14 @@ class TestGetEditionMetadata(TestEditionsEndpoints):
         assert data["type"] == "diplomatic"
         assert data["bdrc"] is not None
         assert data["source"] == "Test Source"
+        assert data["incipit_title"] is None
 
     async def test_get_metadata_not_found(self, client, test_database):
         """Test metadata retrieval with non-existent edition ID"""
         response = await client.get("/v2/editions/non-existent-id")
 
         assert response.status_code == 404
-        assert "error" in response.json()
+        assert "detail" in response.json()
 
     async def test_get_metadata_with_all_fields(self, client, test_database, test_person_data):
         """Test metadata retrieval with all optional fields populated"""
@@ -199,15 +202,22 @@ class TestGetEditionMetadata(TestEditionsEndpoints):
             wiki="Q123456",
             source="Test Source",
             colophon="Test colophon text",
-            incipit_title=LocalizedString({"en": "Opening words", "bo": "དབུ་ཚིག"}),
+            incipit_title=LocalizedString({"en-GB": "Opening words", "bo": "དབུ་ཚིག"}),
             alt_incipit_titles=[LocalizedString({"en": "Alt incipit", "bo": "མཚན་བྱང་གཞན།"})],
         )
         edition_id = generate_id()
         pagination = PaginationInput(
             volumes=[Volume(pages=[Page(reference="1a", lines=[Span(start=0, end=1)])])]
         )
-        await test_database.edition.create(edition_data, edition_id, text_id, content_length=1, pagination=pagination)
+        await edition.create(test_database, edition_data, edition_id, text_id, content_length=1, pagination=pagination)
 
+        # Older localizations carry only the base code on the Language node.
+        async with test_database.get_session() as session:
+            await session.run(
+                """MATCH (:Edition {id: $id})-[:HAS_INCIPIT_TITLE]->(:Nomen)-[:HAS_LOCALIZATION]->
+                   (:LocalizedText)-[rel:HAS_LANGUAGE]->(:Language {code: 'bo'}) REMOVE rel.bcp47""",
+                id=edition_id,
+            )
         response = await client.get(f"/v2/editions/{edition_id}")
 
         assert response.status_code == 200
@@ -215,7 +225,8 @@ class TestGetEditionMetadata(TestEditionsEndpoints):
         assert data["bdrc"] == "W12345"
         assert data["wiki"] == "Q123456"
         assert data["colophon"] == "Test colophon text"
-        assert data["incipit_title"]["en"] == "Opening words"
+        assert data["incipit_title"] == {"en-GB": "Opening words", "bo": "དབུ་ཚིག"}
+        assert data["alt_incipit_titles"] == [{"en": "Alt incipit", "bo": "མཚན་བྱང་གཞན།"}]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -334,7 +345,7 @@ class TestCreateEdition(TestEditionsEndpoints):
         response = await client.post("/v2/texts/non-existent-id/editions", json=edition_data)
 
         assert response.status_code == 422
-        assert "error" in response.json()
+        assert "detail" in response.json()
 
     async def test_create_edition_malformed_json(self, client, test_database, test_person_data):
         """Test edition creation with malformed JSON"""
@@ -431,7 +442,7 @@ class TestCreateEdition(TestEditionsEndpoints):
         second_response = await client.post(f"/v2/texts/{text_id}/editions", json=second_edition_data)
 
         assert second_response.status_code == 422
-        assert "error" in second_response.json()
+        assert second_response.json()["detail"] == "Critical edition already present for this text"
 
     @pytest.mark.parametrize("include_segmentation", [False, True])
     async def test_create_edition_round_trip(self, client, test_database, test_person_data, include_segmentation):
@@ -612,6 +623,10 @@ class TestEditionAnnotations(TestEditionsEndpoints):
         person_id = await self._create_test_person(test_database, test_person_data)
         text_id = await self._create_test_text(test_database, person_id)
         edition_id = await self._create_test_edition(client, text_id, "0123456789")
+        segments_url = f"/v2/editions/{edition_id}/segmentation/segments"
+        missing = await client.get(segments_url)
+        assert missing.status_code == 404
+        assert missing.json()["detail"] == f"Segmentation for edition '{edition_id}' not found"
 
         annotation_data = {
             "segments": [
@@ -637,6 +652,10 @@ class TestEditionAnnotations(TestEditionsEndpoints):
         assert second_body["has_more"] is False
         assert second_body["offset"] == 1
         assert second_body["limit"] == 1
+
+        empty = await client.get(segments_url, params={"limit": 1, "offset": 2})
+        assert empty.status_code == 200
+        assert empty.json()["items"] == []
 
         all_items = (await client.get(f"/v2/editions/{edition_id}/segmentation/segments")).json()["items"]
         assert [item["id"] for item in first_body["items"] + second_body["items"]] == [item["id"] for item in all_items]
@@ -685,7 +704,7 @@ class TestEditionAnnotations(TestEditionsEndpoints):
             source="Test Source",
         )
         edition_id = generate_id()
-        await test_database.edition.create(edition_data, edition_id, text_id, content_length=16)
+        await edition.create(test_database, edition_data, edition_id, text_id, content_length=16)
 
         annotation_data = {
             "volumes": [{
@@ -825,7 +844,7 @@ class TestRelatedEditions(TestEditionsEndpoints):
             translation_of=original_text_id,
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.TRANSLATOR)],
         )
-        translation_text_id = await test_database.text.create(translation_data)
+        translation_text_id = await text_database.create(test_database, translation_data)
         translation_edition_id = await self._create_test_edition(client, translation_text_id, "Translated content"
         )
 
@@ -853,7 +872,7 @@ class TestRelatedEditions(TestEditionsEndpoints):
             commentary_of=root_text_id,
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
         )
-        commentary_text_id = await test_database.text.create(commentary_data)
+        commentary_text_id = await text_database.create(test_database, commentary_data)
         commentary_edition_id = await self._create_test_edition(client, commentary_text_id, "Commentary content"
         )
 
@@ -881,7 +900,7 @@ class TestRelatedEditions(TestEditionsEndpoints):
             translation_of=original_text_id,
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.TRANSLATOR)],
         )
-        translation_text_id = await test_database.text.create(translation_data)
+        translation_text_id = await text_database.create(test_database, translation_data)
         translation_edition_id = await self._create_test_edition(client, translation_text_id, "Translated content"
         )
 
@@ -909,7 +928,7 @@ class TestRelatedEditions(TestEditionsEndpoints):
             translation_of=original_text_id,
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.TRANSLATOR)],
         )
-        translation_text_id = await test_database.text.create(translation_data)
+        translation_text_id = await text_database.create(test_database, translation_data)
         translation_edition_id = await self._create_test_edition(client, translation_text_id, "Translated content"
         )
 
@@ -920,7 +939,7 @@ class TestRelatedEditions(TestEditionsEndpoints):
             commentary_of=original_text_id,
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
         )
-        commentary_text_id = await test_database.text.create(commentary_data)
+        commentary_text_id = await text_database.create(test_database, commentary_data)
         commentary_edition_id = await self._create_test_edition(client, commentary_text_id, "Commentary content"
         )
 
@@ -963,7 +982,7 @@ class TestDeleteEdition(TestEditionsEndpoints):
 
         assert response.status_code == 404
         data = response.json()
-        assert "error" in data
+        assert "detail" in data
 
     async def test_delete_edition_with_annotations(self, client, test_database, test_person_data):
         """Test deleting an edition that has annotations"""
@@ -1837,7 +1856,7 @@ class TestPatchContentWithAnnotations(TestEditionsEndpoints):
         note_inputs = [NoteInput(span=Span(start=n[0], end=n[1]), text=n[2]) for n in notes]
         note_ids = []
         for note_input in note_inputs:
-            note_id = await test_database.annotation.note.add_durchen(edition_id, note_input)
+            note_id = await note.add_durchen(test_database, edition_id, note_input)
             note_ids.append(note_id)
 
         return edition_id, text_id, note_ids
@@ -2086,7 +2105,7 @@ class TestPatchContentWithAnnotations(TestEditionsEndpoints):
         assert span == (0, 13)
 
     async def test_replace_overlaps_note_end_trims_it(self, client, test_database, test_person_data):
-        """Replace overlapping note end should trim it (covers lines 99-100)."""
+        """Replacing the last part of a note leaves it on its surviving prefix."""
         person_id = await self._create_test_person(test_database, test_person_data)
         edition_id, _, note_ids = await self._create_edition_with_notes(
             client, test_database, person_id,
@@ -2101,7 +2120,7 @@ class TestPatchContentWithAnnotations(TestEditionsEndpoints):
         assert response.status_code == 204
 
         span = await self._get_note_span(client, note_ids[0])
-        assert span == (2, 14)
+        assert span == (2, 8)
 
     async def test_multiple_overlapping_notes(self, client, test_database, test_person_data):
         """Multiple overlapping notes should all be adjusted correctly."""
@@ -2134,7 +2153,7 @@ class TestPatchContentWithAnnotations(TestEditionsEndpoints):
         assert span3 == (5, 10)
 
     async def test_insert_before_yigchung_shifts_it(self, client, test_database, test_person_data):
-        """Yigchung marks use the same non-continuous span adjustment as notes."""
+        """Inserting before a yigchung mark shifts both boundaries."""
         person_id = await self._create_test_person(test_database, test_person_data)
         text_id = await self._create_test_text(test_database, person_id)
         edition_id = await self._create_test_edition(client, text_id, "0123456789")
@@ -2185,7 +2204,7 @@ class TestPatchContentWithSegmentationAndAnnotations(TestEditionsEndpoints):
         note_inputs = [NoteInput(span=Span(start=n[0], end=n[1]), text=n[2]) for n in notes]
         note_ids = []
         for note_input in note_inputs:
-            note_id = await test_database.annotation.note.add_durchen(edition_id, note_input)
+            note_id = await note.add_durchen(test_database, edition_id, note_input)
             note_ids.append(note_id)
 
         return edition_id, text_id, note_ids

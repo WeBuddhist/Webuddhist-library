@@ -1,89 +1,76 @@
-import logging
-from typing import TYPE_CHECKING, Annotated
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, Path, UploadFile, status
+from fastapi import APIRouter, File, Form, UploadFile, status
 
 from content_service import create_recording
-from dependencies import get_db, get_storage
+from database import audio, recording
+from dependencies import DatabaseDep, StorageDep
 from models.audio import AudioOutput, AudioPatch
 from models.recording import RecordingInput, RecordingOutput
 from models.responses import IdResponse
-
-if TYPE_CHECKING:
-    from database import Database
-    from storage import Storage
-
-logger = logging.getLogger(__name__)
+from routers.params import AudioId
 
 router = APIRouter(prefix="/v2/audios", tags=["Audios"])
 
 
 @router.get(
     "/{audio_id}",
-    summary="Get an audio",
+    summary="Get audio metadata",
     description="Retrieve one performance of a text, with its contributors and recordings.",
     response_model_exclude_none=True,
 )
-async def get_audio(
-    audio_id: Annotated[str, Path(description="The ID of the audio")],
-    db: Annotated[Database, Depends(get_db)],
-) -> AudioOutput:
-    return await db.audio.get(audio_id)
+async def get_audio(audio_id: AudioId, db: DatabaseDep) -> AudioOutput:
+    return await audio.get(db, audio_id)
 
 
 @router.patch(
     "/{audio_id}",
-    summary="Update an audio",
-    description="Partially update an audio's metadata. The recited text cannot change.",
+    summary="Update audio metadata",
+    description="Partially update the audio record. The recited text cannot change.",
     response_model_exclude_none=True,
 )
-async def update_audio(
-    audio_id: Annotated[str, Path(description="The ID of the audio")],
-    data: AudioPatch,
-    db: Annotated[Database, Depends(get_db)],
-) -> AudioOutput:
-    logger.info("Updating audio %s with: %s", audio_id, data.model_dump_json())
-    return await db.audio.update(audio_id, data)
+async def update_audio(audio_id: AudioId, data: AudioPatch, db: DatabaseDep) -> AudioOutput:
+    return await audio.update(db, audio_id, data)
 
 
 @router.delete(
     "/{audio_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete audio",
-    description="Delete an audio that has no recordings.",
+    description="Delete an audio record that has no recordings.",
 )
-async def delete_audio(
-    audio_id: Annotated[str, Path(description="The ID of the audio")],
-    db: Annotated[Database, Depends(get_db)],
-) -> None:
-    await db.audio.delete(audio_id)
+async def delete_audio(audio_id: AudioId, db: DatabaseDep) -> None:
+    await audio.delete(db, audio_id)
 
 
 @router.get(
     "/{audio_id}/recordings",
     summary="Get audio recordings",
-    description="Retrieve every recording (version) of an audio.",
+    description="List the recordings of this take.",
     response_model_exclude_none=True,
 )
-async def get_recordings(
-    audio_id: Annotated[str, Path(description="The ID of the audio")],
-    db: Annotated[Database, Depends(get_db)],
-) -> list[RecordingOutput]:
-    return await db.recording.get_all_by_audio(audio_id)
+async def get_recordings(audio_id: AudioId, db: DatabaseDep) -> list[RecordingOutput]:
+    return await recording.get_all_by_audio(db, audio_id)
 
 
 @router.post(
     "/{audio_id}/recordings",
     status_code=status.HTTP_201_CREATED,
     summary="Add audio recording",
-    description="Upload one recording of an audio, with its metadata as a JSON form field.",
+    description="Upload a recording of this take with its metadata as a JSON form field.",
 )
 async def post_recording(
-    audio_id: Annotated[str, Path(description="The ID of the audio")],
-    metadata: Annotated[str, Form(description="JSON-encoded recording metadata")],
+    audio_id: AudioId,
+    metadata: Annotated[
+        str,
+        Form(
+            description='JSON-encoded recording metadata, e.g. {"edition_id":"ED123"}',
+            examples=['{"edition_id":"ED123"}'],
+        ),
+    ],
     file: Annotated[UploadFile, File(description="Audio file")],
-    db: Annotated[Database, Depends(get_db)],
-    storage: Annotated[Storage, Depends(get_storage)],
+    db: DatabaseDep,
+    storage: StorageDep,
 ) -> IdResponse:
     data = RecordingInput.model_validate_json(metadata)
     return IdResponse(id=await create_recording(db, storage, audio_id, data, file))

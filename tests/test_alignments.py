@@ -1,8 +1,7 @@
-# pylint: disable=redefined-outer-name
 """Integration tests for direct edition-pair alignment endpoints."""
-
 import pytest
 
+from database import person, text
 from identifier import generate_id
 from models.base import LocalizedString
 from models.contribution import PersonContributionInput
@@ -12,22 +11,24 @@ from models.text import TextInput
 
 
 async def _create_person(db) -> str:
-    return await db.person.create(
+    return await person.create(
+        db,
         PersonInput(
             name=LocalizedString({"en": f"Alignment Person {generate_id()}"}),
             bdrc="P" + generate_id()[:8],
-        )
+        ),
     )
 
 
 async def _create_text(db, person_id: str, title: str) -> str:
-    return await db.text.create(
+    return await text.create(
+        db,
         TextInput(
             category_id="category",
             title=LocalizedString({"en": title}),
             language="en",
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
-        )
+        ),
     )
 
 
@@ -79,6 +80,20 @@ async def _create_segmentation(
 
 @pytest.mark.asyncio(loop_scope="session")
 class TestEditionPairAlignments:
+    async def test_get_alignments_identifies_the_missing_edition(self, client, test_database):
+        person_id = await _create_person(test_database)
+        text_id = await _create_text(test_database, person_id, "Alignment lookup")
+        edition_id = await _create_edition(client, text_id, "0123456789")
+        missing_id = generate_id()
+
+        source = await client.get(f"/v2/editions/{missing_id}/alignments/{edition_id}")
+        assert source.status_code == 404
+        assert source.json()["detail"] == f"Edition with ID '{missing_id}' not found"
+
+        target = await client.get(f"/v2/editions/{edition_id}/alignments/{missing_id}")
+        assert target.status_code == 404
+        assert target.json()["detail"] == f"Target edition '{missing_id}' not found"
+
     async def test_replace_get_and_delete_edition_pair_alignments(self, client, test_database):
         person_id = await _create_person(test_database)
         source_text_id = await _create_text(test_database, person_id, "Alignment Source")
@@ -254,7 +269,7 @@ class TestEditionPairAlignments:
         )
 
         assert response.status_code == 400
-        assert "target segment references" in response.json()["error"]
+        assert "target segment references" in response.json()["detail"]
 
         get_response = await client.get(path)
         assert get_response.status_code == 200

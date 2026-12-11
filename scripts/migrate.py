@@ -3,7 +3,6 @@
 import argparse
 import asyncio
 import logging
-from contextlib import AsyncExitStack
 
 from config import settings
 from database import Database
@@ -15,11 +14,13 @@ logger = logging.getLogger(__name__)
 
 
 async def run(*, apply: bool, content: bool = False) -> None:
-    async with AsyncExitStack() as stack:
-        db = await stack.enter_async_context(
-            Database(settings.neo4j_uri, (settings.neo4j_username, settings.neo4j_password), settings.neo4j_database)
-        )
+    async with Database.from_settings(settings) as db:
         driver = db._driver  # noqa: SLF001 - schema DDL needs the migration-owned driver
+        if content:
+            # The schema audit requires stored editions to have the keys this backfill supplies.
+            async with Storage.open(settings) as storage:
+                count = await migrate_content(db, storage, apply=apply)
+            logger.info("Verified %d edition content objects", count)
         if apply:
             await migrate(driver, settings.neo4j_database)
             logger.info("Schema upgrade completed")
@@ -27,18 +28,12 @@ async def run(*, apply: bool, content: bool = False) -> None:
             violations = await audit_schema(driver, settings.neo4j_database)
             for name, ids in violations.items():
                 logger.error("%s (%d): %s", name, len(ids), ids[:20])
-            if violations:
-                raise SystemExit(1)
             pending = await legacy_recording_ids(driver, settings.neo4j_database)
             if pending:
-                logger.info("%d legacy recording(s) will be converted by --apply: %s", len(pending), pending[:20])
+                logger.info("%d legacy recording(s) await conversion: %s", len(pending), pending[:20])
+            if violations:
+                raise SystemExit(1)
             logger.info("Schema audit passed")
-        if content:
-            storage = Storage(settings.aws_s3_bucket, settings.aws_region)
-            stack.push_async_callback(storage.close)
-            await storage.connect()
-            count = await migrate_content(db, storage, apply=apply)
-            logger.info("Verified %d edition content objects", count)
 
 
 if __name__ == "__main__":

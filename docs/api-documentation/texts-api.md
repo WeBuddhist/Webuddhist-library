@@ -25,7 +25,7 @@ Texts (also known as Expressions in FRBR terminology) represent the intellectual
 - **Edition (Manifestation)**: A specific physical or digital instantiation of a text
 - **Translation**: A text translated into another language
 - **Commentary**: A text that comments on or explains another text
-- **Audio**: A recited performance of a text, listed in the text's `audios`
+- **Audio**: One narrated, chanted, or sung take. The text’s `audios` field lists its audio IDs.
 - **Contribution**: Attribution of a person or AI to a text (author, translator, reviser, scholar)
 - **Tags**: Application-scoped labels attached to the work behind a text
 
@@ -80,6 +80,7 @@ GET /v2/texts
 | `author_id`   | string  | query    | No       | -       | Filter by contributing author person ID                                                                |
 | `bdrc`        | string  | query    | No       | -       | Filter by BDRC identifier                                                                              |
 | `wiki`        | string  | query    | No       | -       | Filter by Wikidata identifier                                                                          |
+| `license`     | string  | query    | No       | -       | Repeatable; matches any listed license, e.g. `license=public&license=cc0`. One of `cc0`, `public`, `cc-by`, `cc-by-sa`, `cc-by-nd`, `cc-by-nc`, `cc-by-nc-sa`, `cc-by-nc-nd`, `copyrighted`, `unknown` |
 
 
 **Response: 200 OK**
@@ -100,6 +101,7 @@ GET /v2/texts
       "commentaries": [],
       "translations": ["DEF87654321"],
       "editions": ["M12345678"],
+      "transliterations": [],
       "audios": [],
       "tag_ids": ["TAG123"]
     }
@@ -113,7 +115,7 @@ GET /v2/texts
 **Error Responses:**
 
 - `401 Unauthorized`: Missing or invalid API key in deployed environments
-- `422 Validation Error`: Invalid `limit` or `offset`, `title` shorter than 2 characters, invalid `tag_id`, or an unsupported query parameter
+- `422 Validation Error`: Invalid `limit` or `offset`, `title` shorter than 2 characters, invalid `tag_id`, unknown `license`, or an unsupported query parameter
 - `503 Service Unavailable`: `title` search was requested but catalog search is not configured
 - `500 Server Error`: Internal server error
 
@@ -142,6 +144,10 @@ curl -X GET "https://dev.library.webuddhist.com/api/v2/texts?category_id=CAT1234
 
 # Filter by BDRC identifier
 curl -X GET "https://dev.library.webuddhist.com/api/v2/texts?bdrc=W123456" \
+  -H "X-API-Key: your_api_key"
+
+# Only texts that are free to reuse: public domain OR CC0
+curl -X GET "https://dev.library.webuddhist.com/api/v2/texts?license=public&license=cc0" \
   -H "X-API-Key: your_api_key"
 
 # Combine multiple filters
@@ -183,7 +189,7 @@ GET /v2/texts/languages
 
 **Parameters:**
 
-Accepts the [List All Texts](#list-all-texts) filters except `language`, `title`, `limit`, and `offset`: `category_id`, `tag_id`, `author_id`, `bdrc`, and `wiki`. The filters behave exactly as they do on `GET /v2/texts`; in particular, `category_id` matches only that category, not its subcategories.
+Accepts the [List All Texts](#list-all-texts) filters except `language`, `title`, `limit`, and `offset`: `category_id`, `tag_id`, `author_id`, `bdrc`, `wiki`, and `license`. The filters behave exactly as they do on `GET /v2/texts`; in particular, `category_id` matches only that category, not its subcategories.
 
 **Response: 200 OK**
 
@@ -260,11 +266,12 @@ GET /v2/texts/{text_id}
   "translations": ["TR12345678"],
   "parts": ["PT12345678"],
   "editions": ["M12345678"],
+  "transliterations": [],
   "audios": ["AUD12345678"]
 }
 ```
 
-`audios` lists the IDs of the [audios](audios-api.md) that recite the text. `GET /v2/texts/{text_id}/audios` returns them in full.
+`audios` lists the IDs of this text’s audio records. `GET /v2/texts/{text_id}/audios` returns the records in full. [Audios API](audios-api.md)
 
 **Response: 200 OK (Translation Text)**
 
@@ -287,6 +294,7 @@ GET /v2/texts/{text_id}
   "commentaries": [],
   "translations": [],
   "editions": [],
+  "transliterations": [],
   "audios": []
 }
 ```
@@ -296,6 +304,10 @@ GET /v2/texts/{text_id}
 - `404 Not Found`: Text does not exist
 - `401 Unauthorized`: Missing or invalid API key in deployed environments
 - `500 Server Error`: Internal server error
+
+`editions` lists every edition of the text. `transliterations` lists the ones that are
+[transliteration editions](editions-api.md#transliteration-editions), such as stored phonetics; they appear in
+`editions` too.
 
 **Example Usage:**
 
@@ -576,7 +588,7 @@ curl -X DELETE "https://dev.library.webuddhist.com/api/v2/texts/T12345678" \
 **Delete Behavior:**
 - Deletes the `Text`, title/alternative-title `Nomen` and `LocalizedText` subgraphs, and contribution nodes attached to the text.
 - Blocks if any edition belongs to the text.
-- Blocks if any audio recites the text. Audios of a text are created and listed with `POST` and `GET /v2/texts/{text_id}/audios`; see [audios-api.md](audios-api.md).
+- Blocks deletion while the text has audio records. Create or list them at `/v2/texts/{text_id}/audios`. [Audios API](audios-api.md)
 - Blocks if another text points to this text through `TRANSLATION_OF` or `COMMENTARY_OF`.
 - Deletes the underlying `Work` only when no other text still points to that work.
 - If the work is preserved because other texts still use it, existing `HAS_TAG` relationships on the work are preserved.
@@ -674,6 +686,7 @@ All fields are optional. Only include fields you want to update.
   "commentaries": [],
   "translations": [],
   "editions": [],
+  "transliterations": [],
   "audios": [],
   "tag_ids": ["TAG123"]
 }

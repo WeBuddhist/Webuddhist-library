@@ -1,4 +1,3 @@
-# pylint: disable=redefined-outer-name
 """
 Integration tests for segment-related endpoints.
 
@@ -9,11 +8,12 @@ Tests endpoints:
 
 Requires Docker for Neo4j testcontainer.
 """
-
 import logging
 
 import pytest
-from neo4j.exceptions import ClientError
+
+from database import person, text
+from database import segment as segment_database
 from identifier import generate_id
 from models.base import LocalizedString
 from models.contribution import PersonContributionInput
@@ -21,6 +21,7 @@ from models.edition import EditionType
 from models.enums import ContributorRole
 from models.person import PersonInput
 from models.text import TextInput
+from tests.helpers import find_by_span
 
 logger = logging.getLogger(__name__)
 
@@ -31,11 +32,12 @@ class SegmentTestBase:
     """Shared helpers for segment integration tests."""
 
     async def _create_person(self, db) -> str:
-        return await db.person.create(
+        return await person.create(
+            db,
             PersonInput(
                 name=LocalizedString({"en": "Test Author", "bo": "སློབ་དཔོན།"}),
                 bdrc="P" + generate_id()[:8],
-            )
+            ),
         )
 
     async def _create_text(self, db, person_id, title=None, language="bo", **kwargs) -> str:
@@ -48,7 +50,7 @@ class SegmentTestBase:
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
             **kwargs,
         )
-        return await db.text.create(text_data)
+        return await text.create(db, text_data)
 
     async def _create_edition(self, client, text_id, content="Sample text content", edition_type=EditionType.DIPLOMATIC):
         edition_data = {
@@ -140,19 +142,21 @@ class SegmentTestBase:
         assert resp.status_code == 200
         return [seg["id"] for seg in resp.json()["items"]]
 
-    async def _create_translation_text(self, db, person_id, original_text_id, language="en"):
+    async def _create_translation_text(self, db, person_id, original_text_id, language="en", **kwargs):
         return await self._create_text(
             db, person_id,
             title=LocalizedString({language: "Translation"}),
             language=language,
             translation_of=original_text_id,
+            **kwargs,
         )
 
-    async def _create_commentary_text(self, db, person_id, original_text_id):
+    async def _create_commentary_text(self, db, person_id, original_text_id, **kwargs):
         return await self._create_text(
             db, person_id,
             title=LocalizedString({"bo": "འགྲེལ་པ།", "en": "Commentary"}),
             commentary_of=original_text_id,
+            **kwargs,
         )
 
     def _collect_all_segments(self, data):
@@ -443,6 +447,53 @@ class TestDirectSegmentRelated(SegmentTestBase):
         )
         assert empty_resp.status_code == 200
         assert self._related_items(empty_resp.json()) == []
+
+    async def test_segment_related_filters_by_license(self, client, test_database):
+        """License filter keeps related segments whose text has any of the repeated licenses."""
+        person_id = await self._create_person(test_database)
+
+        root_text_id = await self._create_text(
+            test_database, person_id, title=LocalizedString({"bo": "རྩ་བ།", "en": "License Filter Root"}),
+            license="cc0",
+        )
+        root_edition_id = await self._create_edition(client, root_text_id, "0123456789")
+        await self._post_segmentation(client, root_edition_id, [(0, 10)])
+
+        trans_text_id = await self._create_translation_text(
+            test_database, person_id, root_text_id, license="copyrighted"
+        )
+        trans_edition_id = await self._create_edition(client, trans_text_id, "ABCDEFGHIJ")
+        await self._post_segmentation(client, trans_edition_id, [(0, 10)])
+
+        comm_text_id = await self._create_commentary_text(test_database, person_id, root_text_id, license="cc-by")
+        comm_edition_id = await self._create_edition(client, comm_text_id, "KLMNOPQRST")
+        await self._post_segmentation(client, comm_edition_id, [(0, 10)])
+
+        for target_edition_id in (trans_edition_id, comm_edition_id):
+            await self._post_alignment(
+                client, root_edition_id, target_edition_id,
+                source_segments=[(0, 10)],
+                target_segments=[(0, 10)],
+                alignment_map=[(0, [0])],
+            )
+
+        seg_ids = await self._get_segment_ids_from_segmentation(client, root_edition_id)
+        url = f"/v2/segments/{seg_ids[0]}/related"
+
+        async def related_text_ids(params) -> set[str]:
+            response = await client.get(url, params=params)
+            assert response.status_code == 200
+            return {item["text_id"] for item in self._related_items(response.json())}
+
+        assert await related_text_ids({}) == {trans_text_id, comm_text_id}
+        assert await related_text_ids({"license": "copyrighted"}) == {trans_text_id}
+        assert await related_text_ids({"license": ["cc-by", "copyrighted"]}) == {trans_text_id, comm_text_id}
+        # The source segment's own license does not matter; only the related segment's text license does.
+        assert await related_text_ids({"license": "cc0"}) == set()
+        assert await related_text_ids({"license": "copyrighted", "language": "bo"}) == set()
+
+        invalid = await client.get(url, params={"license": "not-a-license"})
+        assert invalid.status_code == 422
 
     async def test_segment_related_has_more(self, client, test_database):
         """Direct related segment pagination should report when another page exists."""
@@ -917,46 +968,42 @@ class TestSegmentsRelatedEdgeCases(SegmentTestBase):
         seg_ids = await self._get_segment_ids_from_segmentation(client, edition_id)
         assert len(seg_ids) == 4
 
-        found = await test_database.segment.find_by_span(edition_id, start=2, end=6)
+        found = await find_by_span(test_database, edition_id, start=2, end=6)
         assert len(found) == 2, "Span [2,6) should overlap segments [0,4) and [4,8)"
         assert seg_ids[0] in found
         assert seg_ids[1] in found
 
-        found2 = await test_database.segment.find_by_span(edition_id, start=4, end=8)
+        found2 = await find_by_span(test_database, edition_id, start=4, end=8)
         assert len(found2) == 1, "Span [4,8) should only overlap segment [4,8)"
         assert seg_ids[1] in found2
 
-        found3 = await test_database.segment.find_by_span(edition_id, start=0, end=16)
+        found3 = await find_by_span(test_database, edition_id, start=0, end=16)
         assert len(found3) == 4, "Span [0,16) should overlap all segments"
 
-        found4 = await test_database.segment.find_by_span(edition_id, start=16, end=20)
+        found4 = await find_by_span(test_database, edition_id, start=16, end=20)
         assert len(found4) == 0, "Span [16,20) should overlap no segments"
 
-    async def test_segment_get_with_broken_graph(self, client, test_database):
-        """Segment node exists but missing path to Edition/Text -> DataNotFoundError."""
-        from exceptions import DataNotFoundError
+    async def test_orphan_segmentation_rejected_at_commit(self, test_database):
+        from neo4j.exceptions import ClientError
 
         async with test_database.get_session() as session:
-            await session.run("""
-                CREATE (sgn:Segmentation {id: 'orphan_segmentation'})
-                CREATE (seg:Segment {id: 'orphan_segment'})-[:SEGMENT_OF]->(sgn)
-                CREATE (span:Span {start: 0, end: 10})-[:SPAN_OF]->(seg)
-            """)
+            with pytest.raises(ClientError, match="enforce_edition_has_segmentation_per_segmentation"):
+                await (await session.run("CREATE (:Segmentation {id: 'orphan_segmentation'})")).consume()
 
-        with pytest.raises(DataNotFoundError):
-            await test_database.segment.get("orphan_segment")
-
-    async def test_segment_get_with_inverted_spans_excluded(self, client, test_database):
-        """Inverted spans are rejected by installed Neo4j triggers."""
-        seg_id = f"seg_inverted_span_{generate_id()[:6]}"
-        async with test_database.get_session() as session:
-            with pytest.raises(ClientError, match="enforce_span_start_lte_end"):
-                result = await session.run("""
-                    CREATE (sgn:Segmentation {id: $sgn_id})
-                    CREATE (seg:Segment {id: $seg_id})-[:SEGMENT_OF]->(sgn)
-                    CREATE (span:Span {start: 6, end: 5})-[:SPAN_OF]->(seg)
-                """, sgn_id=f"sgn_{seg_id}", seg_id=seg_id)
-                await result.consume()
+    @pytest.mark.parametrize(
+        ("segments", "message"),
+        [
+            ([(6, 5)], "'start' must not be greater than 'end'"),
+            (
+                [{"start": 0, "end": 5, "reference": "1"}, {"start": 5, "end": 10, "reference": "1"}],
+                "segment references must be unique within a segmentation",
+            ),
+        ],
+    )
+    async def test_invalid_segmentation_rejected_at_input(self, client, segments, message):
+        response = await self._post_segmentation_raw(client, generate_id(), segments)
+        assert response.status_code == 422
+        assert message in response.text
 
 
 # ---------------------------------------------------------------------------
@@ -984,7 +1031,7 @@ class TestFindBySpanBoundaries(SegmentTestBase):
         edition_id, seg_ids = await self._setup_edition_with_segments(
             client, test_database, [(0, 10), (10, 20)]
         )
-        found = await test_database.segment.find_by_span(edition_id, 0, 10)
+        found = await find_by_span(test_database, edition_id, 0, 10)
         assert found == [seg_ids[0]]
 
     async def test_span_inside_segment(self, client, test_database):
@@ -992,7 +1039,7 @@ class TestFindBySpanBoundaries(SegmentTestBase):
         edition_id, seg_ids = await self._setup_edition_with_segments(
             client, test_database, [(0, 20)]
         )
-        found = await test_database.segment.find_by_span(edition_id, 5, 15)
+        found = await find_by_span(test_database, edition_id, 5, 15)
         assert found == [seg_ids[0]]
 
     async def test_span_covers_multiple_segments(self, client, test_database):
@@ -1000,7 +1047,7 @@ class TestFindBySpanBoundaries(SegmentTestBase):
         edition_id, seg_ids = await self._setup_edition_with_segments(
             client, test_database, [(0, 5), (5, 10), (10, 15)]
         )
-        found = await test_database.segment.find_by_span(edition_id, 0, 15)
+        found = await find_by_span(test_database, edition_id, 0, 15)
         assert set(found) == set(seg_ids)
 
     async def test_span_overlaps_only_by_one_char(self, client, test_database):
@@ -1008,7 +1055,7 @@ class TestFindBySpanBoundaries(SegmentTestBase):
         edition_id, seg_ids = await self._setup_edition_with_segments(
             client, test_database, [(0, 10), (10, 20)]
         )
-        found = await test_database.segment.find_by_span(edition_id, 9, 11)
+        found = await find_by_span(test_database, edition_id, 9, 11)
         assert set(found) == {seg_ids[0], seg_ids[1]}
 
     async def test_span_before_all_segments(self, client, test_database):
@@ -1016,7 +1063,7 @@ class TestFindBySpanBoundaries(SegmentTestBase):
         edition_id, seg_ids = await self._setup_edition_with_segments(
             client, test_database, [(5, 10), (10, 15)]
         )
-        found = await test_database.segment.find_by_span(edition_id, 0, 5)
+        found = await find_by_span(test_database, edition_id, 0, 5)
         assert found == []
 
     async def test_span_after_all_segments(self, client, test_database):
@@ -1024,7 +1071,7 @@ class TestFindBySpanBoundaries(SegmentTestBase):
         edition_id, seg_ids = await self._setup_edition_with_segments(
             client, test_database, [(0, 5), (5, 10)]
         )
-        found = await test_database.segment.find_by_span(edition_id, 10, 20)
+        found = await find_by_span(test_database, edition_id, 10, 20)
         assert found == []
 
     async def test_wrong_edition_returns_empty(self, client, test_database):
@@ -1032,5 +1079,5 @@ class TestFindBySpanBoundaries(SegmentTestBase):
         person_id = await self._create_person(test_database)
         text_id = await self._create_text(test_database, person_id)
         edition_id = await self._create_edition(client, text_id, "Hello")
-        found = await test_database.segment.find_by_span(edition_id, 0, 5)
+        found = await find_by_span(test_database, edition_id, 0, 5)
         assert found == []

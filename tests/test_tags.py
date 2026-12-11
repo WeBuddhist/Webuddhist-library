@@ -1,4 +1,3 @@
-# pylint: disable=redefined-outer-name
 """
 Integration tests for v2/tags endpoints and tag-related functionality.
 
@@ -13,15 +12,15 @@ Tests endpoints:
 - Inline tagging via POST /v2/texts (create text with tag_ids)
 - Tag filtering via GET /v2/texts?tag_id=...
 """
-
 import logging
 
 import pytest
 from pydantic import ValidationError
 
+from database import tag
+from database import text as text_database
 from identifier import generate_id
 from models.requests import TextFacetFilter
-from models.tag import TagInput
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +130,7 @@ class TestGetAllTags:
 
         assert response.status_code == 404
         data = response.json()
-        assert "error" in data
+        assert "detail" in data
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -192,8 +191,8 @@ class TestCreateTag:
         response2 = await client.post("/v2/tags/", json=tag_data, headers=APPLICATION_HEADER)
         assert response2.status_code == 422
         data = response2.json()
-        assert "error" in data
-        assert "already exists" in data["error"].lower()
+        assert "detail" in data
+        assert "already exists" in data["detail"].lower()
 
     async def test_create_tag_missing_title(self, client, test_database):
         """Test creating tag without title fails"""
@@ -245,7 +244,7 @@ class TestDeleteTag:
 
         assert response.status_code == 404
         data = response.json()
-        assert "error" in data
+        assert "detail" in data
 
     async def test_delete_tag_missing_application_header(self, client, test_database):
         """Test deleting tag without X-Application header fails"""
@@ -362,94 +361,79 @@ class TestInlineTagging:
 class TestTagSegment:
     """Tests for tagging/untagging segments"""
 
-    async def test_tag_segment(self, client, test_database):
+    @pytest.fixture
+    async def segment_id(self, client, test_database):
+        await _seed_person(test_database)
+        text_id = await _create_text(client)
+        response = await client.post(f"/v2/texts/{text_id}/editions", json={
+            "metadata": {"type": "critical"}, "content": "x",
+            "segmentation": {"segments": [{"lines": [{"start": 0, "end": 1}]}]},
+        })
+        assert response.status_code == 201, response.text
+        edition_id = response.json()["id"]
+        segments = await client.get(f"/v2/editions/{edition_id}/segmentation/segments")
+        return segments.json()["items"][0]["id"]
+
+    async def test_tag_segment(self, client, test_database, segment_id):
         """Test adding a tag to a segment"""
         tag_id = await _create_tag(client, {"title": {"en": "Segment Tag"}})
 
-        async with test_database.get_session() as session:
-            await session.run("""
-                CREATE (sgn:Segmentation {id: 'test_sgn_tag'})
-                CREATE (seg:Segment {id: 'test_seg_tag'})
-                CREATE (seg)-[:SEGMENT_OF]->(sgn)
-            """)
-
-        await test_database.tag.tag_segment("test_seg_tag", tag_id)
+        await tag.tag_segment(test_database, segment_id, tag_id)
 
         async with test_database.get_session() as session:
             cursor = await session.run("""
-                MATCH (s:Segment {id: 'test_seg_tag'})-[:HAS_TAG]->(t:Tag {id: $tag_id})
+                MATCH (s:Segment {id: $segment_id})-[:HAS_TAG]->(t:Tag {id: $tag_id})
                 RETURN t.id AS tag_id
-            """, tag_id=tag_id)
+            """, tag_id=tag_id, segment_id=segment_id)
             result = await cursor.single()
             assert result is not None
             assert result["tag_id"] == tag_id
 
-    async def test_untag_segment(self, client, test_database):
+    async def test_untag_segment(self, client, test_database, segment_id):
         """Test removing a tag from a segment"""
         tag_id = await _create_tag(client, {"title": {"en": "Segment Untag"}})
 
-        async with test_database.get_session() as session:
-            await session.run("""
-                CREATE (sgn:Segmentation {id: 'test_sgn_untag'})
-                CREATE (seg:Segment {id: 'test_seg_untag'})
-                CREATE (seg)-[:SEGMENT_OF]->(sgn)
-            """)
-
-        await test_database.tag.tag_segment("test_seg_untag", tag_id)
-        await test_database.tag.untag_segment("test_seg_untag", tag_id)
+        await tag.tag_segment(test_database, segment_id, tag_id)
+        await tag.untag_segment(test_database, segment_id, tag_id)
 
         async with test_database.get_session() as session:
             cursor = await session.run("""
-                MATCH (s:Segment {id: 'test_seg_untag'})-[:HAS_TAG]->(t:Tag {id: $tag_id})
+                MATCH (s:Segment {id: $segment_id})-[:HAS_TAG]->(t:Tag {id: $tag_id})
                 RETURN t.id AS tag_id
-            """, tag_id=tag_id)
+            """, tag_id=tag_id, segment_id=segment_id)
             result = await cursor.single()
             assert result is None
 
-    async def test_tag_segment_via_api(self, client, test_database):
+    async def test_tag_segment_via_api(self, client, test_database, segment_id):
         """Test tagging a segment via API endpoint"""
         tag_id = await _create_tag(client, {"title": {"en": "API Segment Tag"}})
 
-        async with test_database.get_session() as session:
-            await session.run("""
-                CREATE (sgn:Segmentation {id: 'test_sgn_api'})
-                CREATE (seg:Segment {id: 'test_seg_api'})
-                CREATE (seg)-[:SEGMENT_OF]->(sgn)
-            """)
-
-        response = await client.post(f"/v2/segments/test_seg_api/tags/{tag_id}")
+        response = await client.post(f"/v2/segments/{segment_id}/tags/{tag_id}")
         assert response.status_code == 204
 
         async with test_database.get_session() as session:
             cursor = await session.run("""
-                MATCH (s:Segment {id: 'test_seg_api'})-[:HAS_TAG]->(t:Tag {id: $tag_id})
+                MATCH (s:Segment {id: $segment_id})-[:HAS_TAG]->(t:Tag {id: $tag_id})
                 RETURN t.id AS tag_id
-            """, tag_id=tag_id)
+            """, tag_id=tag_id, segment_id=segment_id)
             result = await cursor.single()
             assert result is not None
             assert result["tag_id"] == tag_id
 
-    async def test_untag_segment_via_api(self, client, test_database):
+    async def test_untag_segment_via_api(self, client, test_database, segment_id):
         """Test untagging a segment via API endpoint"""
         tag_id = await _create_tag(client, {"title": {"en": "API Segment Untag"}})
 
-        async with test_database.get_session() as session:
-            await session.run("""
-                CREATE (sgn:Segmentation {id: 'test_sgn_api_untag'})
-                CREATE (seg:Segment {id: 'test_seg_api_untag'})
-                CREATE (seg)-[:SEGMENT_OF]->(sgn)
-            """)
+        await client.post(f"/v2/segments/{segment_id}/tags/{tag_id}")
 
-        await client.post(f"/v2/segments/test_seg_api_untag/tags/{tag_id}")
-
-        response = await client.delete(f"/v2/segments/test_seg_api_untag/tags/{tag_id}")
+        response = await client.delete(f"/v2/segments/{segment_id}/tags/{tag_id}")
         assert response.status_code == 204
 
         async with test_database.get_session() as session:
             cursor = await session.run("""
-                MATCH (s:Segment {id: 'test_seg_api_untag'})-[:HAS_TAG]->(t:Tag {id: $tag_id})
+                MATCH (s:Segment {id: $segment_id})-[:HAS_TAG]->(t:Tag {id: $tag_id})
                 RETURN t.id AS tag_id
-            """, tag_id=tag_id)
+            """, tag_id=tag_id, segment_id=segment_id)
             result = await cursor.single()
             assert result is None
 
@@ -703,8 +687,8 @@ class TestTagApplicationIsolation:
 
         text_id = await _create_text(client, tag_ids=[tag_id_a])
 
-        work_id = await test_database.text.get_work_id(text_id)
-        await test_database.tag.tag_work(work_id, tag_id_b)
+        work_id = await text_database.get_work_id(test_database, text_id)
+        await tag.tag_work(test_database, work_id, tag_id_b)
 
         response_a = await client.get(
             f"/v2/texts/{text_id}",

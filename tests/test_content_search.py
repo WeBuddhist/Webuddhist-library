@@ -1,11 +1,7 @@
-# ruff: noqa: ANN001, ANN201, E501, S101
 import pytest
 
-from catalog_search import CatalogSearchService
-from catalog_search.service import _index_body as catalog_index_body
-from config import settings
-from content_search import ContentSearchService
-from content_search.service import _index_body as content_index_body
+from config import Settings, settings
+from database import person, text
 from identifier import generate_id
 from main import create_app
 from models.base import LocalizedString
@@ -13,33 +9,37 @@ from models.contribution import PersonContributionInput
 from models.enums import ContributorRole, EditionType
 from models.person import PersonInput
 from models.text import TextInput
-from search_client import create_search_client
+from search.catalog import CatalogSearchService
+from search.catalog_mapping import catalog_index_body
+from search.client import create_search_client
+from search.content import ContentSearchService
+from search.content_mapping import content_index_body
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_non_testing_startup_allows_missing_opensearch_endpoint(monkeypatch) -> None:
-    from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
+
     import main
-    db = SimpleNamespace(verify_connectivity=AsyncMock(), close=AsyncMock())
-    storage = SimpleNamespace(connect=AsyncMock(), close=AsyncMock())
+    db = AsyncMock()
+    storage = AsyncMock()
     monkeypatch.setattr(settings, "opensearch_endpoint", "")
     monkeypatch.setattr(settings, "neo4j_uri", "bolt://test")
-    monkeypatch.setattr(main, "Database", Mock(return_value=db))
-    monkeypatch.setattr(main, "Storage", Mock(return_value=storage))
+    monkeypatch.setattr(main.Database, "from_settings", Mock(return_value=db))
+    monkeypatch.setattr(main.Storage, "open", Mock(return_value=storage))
     search = Mock(side_effect=AssertionError("Search must stay disabled"))
     monkeypatch.setattr(main, "create_search_client", search)
     monkeypatch.setattr(main, "setup_telemetry", Mock())
-    app = create_app(testing=False)
+    app = create_app()
     async with app.router.lifespan_context(app):
-        db.verify_connectivity.assert_awaited_once()
-        storage.connect.assert_awaited_once()
-        assert app.state.db is db and app.state.storage is storage
+        db.__aenter__.assert_awaited_once()
+        storage.__aenter__.assert_awaited_once()
+        assert app.state.db is db.__aenter__.return_value and app.state.storage is storage.__aenter__.return_value
         assert getattr(app.state, "content_search", None) is None
         assert getattr(app.state, "catalog_search", None) is None
     search.assert_not_called()
-    db.close.assert_awaited_once()
-    storage.close.assert_awaited_once()
+    db.__aexit__.assert_awaited_once()
+    storage.__aexit__.assert_awaited_once()
 
 
 def test_search_indexes_use_one_primary_shard() -> None:
@@ -53,7 +53,8 @@ def test_search_indexes_use_one_primary_shard() -> None:
     ("catalog-search", CatalogSearchService, catalog_index_body),
 ])
 async def test_startup_keeps_existing_concrete_index_and_documents(_opensearch_endpoint, name, service_type, mapping):
-    async with create_search_client(endpoint=_opensearch_endpoint, region="", auth_mode="none") as client:
+    config = Settings(opensearch_endpoint=_opensearch_endpoint, opensearch_auth_mode="none")
+    async with create_search_client(config) as client:
         await client.indices.create(index=name, body=mapping())
         try:
             document = {"id": "kept"}
@@ -69,17 +70,18 @@ async def test_startup_keeps_existing_concrete_index_and_documents(_opensearch_e
 
 
 async def _create_person(db) -> str:
-    return await db.person.create(PersonInput(name=LocalizedString({"en": "Search Author"}), bdrc="P" + generate_id()[:8]))
+    return await person.create(db, PersonInput(name=LocalizedString({"en": "Search Author"}), bdrc="P" + generate_id()[:8]))
 
 
 async def _create_text(db, person_id: str, title: str = "Search Text", language: str = "bo") -> str:
-    return await db.text.create(
+    return await text.create(
+        db,
         TextInput(
             category_id="category",
             title=LocalizedString({language: title}),
             language=language,
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
-        )
+        ),
     )
 
 

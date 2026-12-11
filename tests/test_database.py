@@ -1,16 +1,28 @@
-# pylint: disable=redefined-outer-name,too-many-lines
 """Repository integration and span tests using the disposable Neo4j fixture."""
-
 import pytest
-from exceptions import DataNotFoundError, DataValidationError
+
+from database import edition as edition_database
+from database import person as person_database
+from database import text as text_database
+from database.repository import iter_id_batches
+from database.span import adjust_annotation_span
+from errors import DataNotFoundError, DataValidationError
 from identifier import generate_id
 from models.annotation import Page, PaginationInput, Span, Volume
 from models.base import LocalizedString
 from models.contribution import PersonContributionInput
 from models.edition import EditionInput, EditionType
 from models.enums import ContributorRole
-from models.text import TextInput
 from models.person import PersonInput
+from models.text import TextInput
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_maintenance_batches_visit_every_id_once(test_database):
+    query = "UNWIND range(0, 204) AS i WITH toString(i) AS id WHERE id > $after RETURN id"
+    batches = [rows async for rows in iter_id_batches(test_database, query)]
+    assert [len(rows) for rows in batches] == [100, 100, 5]
+    assert [row["id"] for rows in batches for row in rows] == sorted(str(i) for i in range(205))
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -26,12 +38,12 @@ class TestDatabase:
         )
 
         # Create in database
-        person_id = await db.person.create(person)
+        person_id = await person_database.create(db, person)
         assert person_id is not None
         assert len(person_id) == 21  # NanoID length
 
         # Retrieve the person
-        retrieved_person = await db.person.get(person_id)
+        retrieved_person = await person_database.get(db, person_id)
         assert retrieved_person.id == person_id
 
         # Compare LocalizedString objects properly
@@ -52,12 +64,12 @@ class TestDatabase:
         person2 = PersonInput(name=LocalizedString({"bo": "རིན་ཆེན་སྡེ།"}))
         person3 = PersonInput(name=LocalizedString({"sa": "मञ्जुश्री", "en": "Manjushri"}))
 
-        id1 = await db.person.create(person1)
-        id2 = await db.person.create(person2)
-        id3 = await db.person.create(person3)
+        id1 = await person_database.create(db, person1)
+        id2 = await person_database.create(db, person2)
+        id3 = await person_database.create(db, person3)
 
         # Retrieve all
-        all_persons = await db.person.get_all()
+        all_persons = await person_database.get_all(db)
         assert len(all_persons) == 3
 
         # Check that our created persons are in the results
@@ -72,7 +84,7 @@ class TestDatabase:
         db = test_database
 
         with pytest.raises(DataNotFoundError, match="Person with ID 'nonexistent' not found"):
-            await db.person.get("nonexistent")
+            await person_database.get(db, "nonexistent")
 
 
     async def test_person_with_bdrc_and_wiki_fields(self, test_database):
@@ -88,12 +100,12 @@ class TestDatabase:
         )
 
         # Create person using the actual create_person_neo4j method
-        person_id = await db.person.create(person)
+        person_id = await person_database.create(db, person)
         assert person_id is not None
         assert len(person_id) == 21  # NanoID length
 
         # Retrieve the person and validate ALL fields
-        retrieved_person = await db.person.get(person_id)
+        retrieved_person = await person_database.get(db, person_id)
 
         # Validate that bdrc and wiki are properly stored and retrieved
         assert retrieved_person.id == person_id
@@ -109,7 +121,7 @@ class TestDatabase:
         db = test_database
 
         # Test texts query with no data
-        result = await db.text.get_all(offset=0, limit=10, filters=None)
+        result = await text_database.get_all(db, offset=0, limit=10, filters=None)
         assert isinstance(result, list)
         assert len(result) == 0  # Empty database
 
@@ -119,15 +131,13 @@ class TestDatabase:
         db = test_database
 
         with pytest.raises(DataNotFoundError, match="Text with ID 'nonexistent' not found"):
-            await db.text.get("nonexistent")
+            await text_database.get(db, "nonexistent")
 
 
     async def test_edition_not_found(self, test_database):
         """Test retrieving editions for non-existent text"""
-        # Test that getting editions for non-existent text returns empty list
-        editions = await test_database.edition.get_all("nonexistent-text-id")
-        assert isinstance(editions, list)
-        assert len(editions) == 0
+        with pytest.raises(DataNotFoundError, match="nonexistent-text-id"):
+            await edition_database.get_all(test_database, "nonexistent-text-id")
 
 
 
@@ -142,7 +152,7 @@ class TestDatabase:
             name=LocalizedString({"en": "Test Author", "bo": "རྩོམ་པ་པོ་"}),
             alt_names=[LocalizedString({"en": "Alternative Author Name"})],
         )
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         # Create ROOT text (no commentary_of or translation_of)
         text = TextInput(
@@ -157,14 +167,14 @@ class TestDatabase:
         )
 
         # Create the text
-        text_id = await test_database.text.create(text)
+        text_id = await text_database.create(test_database, text)
 
         # Verify the text was created
         assert text_id is not None
         assert len(text_id) > 0
 
         # Verify we can retrieve the text
-        retrieved_text = await test_database.text.get(text_id)
+        retrieved_text = await text_database.get(test_database, text_id)
         assert retrieved_text.id == text_id
         assert retrieved_text.bdrc == "W789012"
         assert retrieved_text.wiki == "Q789012"
@@ -202,7 +212,7 @@ class TestDatabase:
 
         # Should raise DataValidationError for missing person
         with pytest.raises(DataValidationError) as exc_info:
-            await test_database.text.create(text)
+            await text_database.create(test_database, text)
 
         assert "non-existent-person-id" in str(exc_info.value)
 
@@ -214,7 +224,7 @@ class TestDatabase:
         person = PersonInput(
             name=LocalizedString({"en": "Test Person"}),
         )
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         # Test various language inputs - BCP47 tags should be preserved
         test_cases = [
@@ -233,11 +243,11 @@ class TestDatabase:
             )
 
             # Should create successfully
-            text_id = await test_database.text.create(text)
+            text_id = await text_database.create(test_database, text)
             assert text_id is not None
 
             # Verify BCP47 language code is preserved
-            retrieved = await test_database.text.get(text_id)
+            retrieved = await text_database.get(test_database, text_id)
             assert retrieved.language == input_lang
 
 
@@ -247,12 +257,12 @@ class TestDatabase:
         author = PersonInput(
             name=LocalizedString({"en": "Primary Author"}),
         )
-        author_id = await test_database.person.create(author)
+        author_id = await person_database.create(test_database, author)
 
         reviser = PersonInput(
             name=LocalizedString({"en": "Reviser"}),
         )
-        reviser_id = await test_database.person.create(reviser)
+        reviser_id = await person_database.create(test_database, reviser)
 
         text = TextInput(
             category_id="category",
@@ -264,8 +274,8 @@ class TestDatabase:
             ],
         )
 
-        text_id = await test_database.text.create(text)
-        retrieved = await test_database.text.get(text_id)
+        text_id = await text_database.create(test_database, text)
+        retrieved = await text_database.get(test_database, text_id)
 
         # Verify both contributions
         assert len(retrieved.contributions) == 2
@@ -287,7 +297,7 @@ class TestDatabase:
         person = PersonInput(
             name=LocalizedString({"en": "Minimal Person"}),
         )
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         # Minimal text (no bdrc, wiki, date, alt_titles)
         text = TextInput(
@@ -297,8 +307,8 @@ class TestDatabase:
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
         )
 
-        text_id = await test_database.text.create(text)
-        retrieved = await test_database.text.get(text_id)
+        text_id = await text_database.create(test_database, text)
+        retrieved = await text_database.get(test_database, text_id)
 
         assert retrieved.id == text_id
         assert retrieved.bdrc is None
@@ -316,7 +326,7 @@ class TestDatabase:
             name=LocalizedString({"en": "BDRC Person", "bo": "བདྲ་ཅ་མི་སྣ།"}),
             bdrc="P123456",  # This is the BDRC ID we'll use for lookup
         )
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         # Create text using bdrc_id instead of id
         text = TextInput(
@@ -333,8 +343,8 @@ class TestDatabase:
         )
 
         # Should successfully create text using BDRC ID
-        text_id = await test_database.text.create(text)
-        retrieved = await test_database.text.get(text_id)
+        text_id = await text_database.create(test_database, text)
+        retrieved = await text_database.get(test_database, text_id)
 
         # Verify the text was created correctly
         assert retrieved.id == text_id
@@ -362,7 +372,7 @@ class TestDatabase:
 
         # Should raise DataValidationError for missing person
         with pytest.raises(DataValidationError) as exc_info:
-            await test_database.text.create(text)
+            await text_database.create(test_database, text)
 
         assert "P999999" in str(exc_info.value)
 
@@ -373,7 +383,7 @@ class TestDatabase:
         person = PersonInput(
             name=LocalizedString({"en": "Original Author"}),
         )
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         root_text = TextInput(
             category_id="category",
@@ -381,13 +391,13 @@ class TestDatabase:
             language="en",
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
         )
-        root_text_id = await test_database.text.create(root_text)
+        root_text_id = await text_database.create(test_database, root_text)
 
         # Create translator person
         translator = PersonInput(
             name=LocalizedString({"en": "Translator Name"}),
         )
-        translator_id = await test_database.person.create(translator)
+        translator_id = await person_database.create(test_database, translator)
 
         # Now create a translation text using translation_of
         translation_text = TextInput(
@@ -398,8 +408,8 @@ class TestDatabase:
             contributions=[PersonContributionInput(type="person", id=translator_id, role=ContributorRole.TRANSLATOR)],
         )
 
-        translation_id = await test_database.text.create(translation_text)
-        retrieved = await test_database.text.get(translation_id)
+        translation_id = await text_database.create(test_database, translation_text)
+        retrieved = await text_database.get(test_database, translation_id)
 
         # Verify the translation was created correctly
         assert retrieved.id == translation_id
@@ -416,7 +426,7 @@ class TestDatabase:
         person = PersonInput(
             name=LocalizedString({"en": "Author"}),
         )
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         # Create a root text first
         root_text = TextInput(
@@ -425,7 +435,7 @@ class TestDatabase:
             language="en",
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
         )
-        root_id = await test_database.text.create(root_text)
+        root_id = await text_database.create(test_database, root_text)
 
         # Try to create text with both commentary_of and translation_of - should fail validation
         with pytest.raises(ValueError, match="Cannot be both a commentary and translation"):
@@ -445,7 +455,7 @@ class TestDatabase:
         person = PersonInput(
             name=LocalizedString({"en": "Translator"}),
         )
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         # Create translation with non-existent target
         translation_text = TextInput(
@@ -458,7 +468,7 @@ class TestDatabase:
 
         # Should fail when trying to create in database
         with pytest.raises(DataNotFoundError, match="nonexistent-target-id"):
-            await test_database.text.create(translation_text)
+            await text_database.create(test_database, translation_text)
 
 
     async def test_create_commentary_text_success(self, test_database):
@@ -467,7 +477,7 @@ class TestDatabase:
         person = PersonInput(
             name=LocalizedString({"en": "Original Author"}),
         )
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         root_text = TextInput(
             category_id="category",
@@ -475,13 +485,13 @@ class TestDatabase:
             language="en",
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
         )
-        root_text_id = await test_database.text.create(root_text)
+        root_text_id = await text_database.create(test_database, root_text)
 
         # Create commentator person
         commentator = PersonInput(
             name=LocalizedString({"en": "Commentator Name"}),
         )
-        commentator_id = await test_database.person.create(commentator)
+        commentator_id = await person_database.create(test_database, commentator)
 
         # Now create a commentary text using commentary_of
         commentary_text = TextInput(
@@ -492,8 +502,8 @@ class TestDatabase:
             contributions=[PersonContributionInput(type="person", id=commentator_id, role=ContributorRole.AUTHOR)],
         )
 
-        commentary_id = await test_database.text.create(commentary_text)
-        retrieved = await test_database.text.get(commentary_id)
+        commentary_id = await text_database.create(test_database, commentary_text)
+        retrieved = await text_database.get(test_database, commentary_id)
 
         # Verify the commentary was created correctly
         assert retrieved.id == commentary_id
@@ -515,7 +525,7 @@ class TestDatabase:
         person = PersonInput(
             name=LocalizedString({"en": "Commentator"}),
         )
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         # Create commentary text with non-existent target
         commentary_text = TextInput(
@@ -528,7 +538,7 @@ class TestDatabase:
 
         # Should fail when trying to create in database
         with pytest.raises(DataNotFoundError, match="nonexistent-target-id"):
-            await test_database.text.create(commentary_text)
+            await text_database.create(test_database, commentary_text)
 
 
     async def test_create_commentary_text_with_multiple_contributions(self, test_database):
@@ -537,7 +547,7 @@ class TestDatabase:
         author = PersonInput(
             name=LocalizedString({"en": "Original Author"}),
         )
-        author_id = await test_database.person.create(author)
+        author_id = await person_database.create(test_database, author)
 
         root_text = TextInput(
             category_id="category",
@@ -545,18 +555,18 @@ class TestDatabase:
             language="en",
             contributions=[PersonContributionInput(type="person", id=author_id, role=ContributorRole.AUTHOR)],
         )
-        root_text_id = await test_database.text.create(root_text)
+        root_text_id = await text_database.create(test_database, root_text)
 
         # Create multiple contributors for commentary
         commentator = PersonInput(
             name=LocalizedString({"en": "Commentator"}),
         )
-        commentator_id = await test_database.person.create(commentator)
+        commentator_id = await person_database.create(test_database, commentator)
 
         reviser = PersonInput(
             name=LocalizedString({"en": "Reviser"}),
         )
-        reviser_id = await test_database.person.create(reviser)
+        reviser_id = await person_database.create(test_database, reviser)
 
         # Create commentary with multiple contributions
         commentary_text = TextInput(
@@ -570,8 +580,8 @@ class TestDatabase:
             ],
         )
 
-        commentary_id = await test_database.text.create(commentary_text)
-        retrieved = await test_database.text.get(commentary_id)
+        commentary_id = await text_database.create(test_database, commentary_text)
+        retrieved = await text_database.get(test_database, commentary_id)
 
         # Verify multiple contributions
         assert len(retrieved.contributions) == 2
@@ -587,7 +597,7 @@ class TestDatabase:
         person = PersonInput(
             name=LocalizedString({"en": "Test Author"}),
         )
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         text = TextInput(
             category_id="category",
@@ -595,10 +605,10 @@ class TestDatabase:
             language="en",
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
         )
-        text_id = await test_database.text.create(text)
+        text_id = await text_database.create(test_database, text)
 
         # Get editions for text with no editions
-        editions = await test_database.edition.get_all(text_id)
+        editions = await edition_database.get_all(test_database, text_id)
         assert editions == []
 
 
@@ -608,7 +618,7 @@ class TestDatabase:
         person = PersonInput(
             name=LocalizedString({"en": "Test Author"}),
         )
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         # Test ROOT text
         root_text = TextInput(
@@ -617,7 +627,7 @@ class TestDatabase:
             language="en",
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
         )
-        root_id = await test_database.text.create(root_text)
+        root_id = await text_database.create(test_database, root_text)
 
         # Test TRANSLATION text
         translation_text = TextInput(
@@ -627,7 +637,7 @@ class TestDatabase:
             translation_of=root_id,
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.TRANSLATOR)],
         )
-        translation_id = await test_database.text.create(translation_text)
+        translation_id = await text_database.create(test_database, translation_text)
 
         # Test COMMENTARY text
         commentary_text = TextInput(
@@ -637,17 +647,17 @@ class TestDatabase:
             commentary_of=root_id,
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
         )
-        commentary_id = await test_database.text.create(commentary_text)
+        commentary_id = await text_database.create(test_database, commentary_text)
 
-        from models.edition import EditionInput
         from identifier import generate_id
+        from models.edition import EditionInput
         expected = {}
         for text_id in (root_id, translation_id, commentary_id):
             edition_id = generate_id()
-            await test_database.edition.create(EditionInput(type="critical"), edition_id, text_id, 10)
+            await edition_database.create(test_database, EditionInput(type="critical"), edition_id, text_id, 10)
             expected[text_id] = edition_id
         for text_id, edition_id in expected.items():
-            editions = await test_database.edition.get_all(text_id)
+            editions = await edition_database.get_all(test_database, text_id)
             assert [edition.id for edition in editions] == [edition_id]
 
 
@@ -657,7 +667,7 @@ class TestDatabase:
         person = PersonInput(
             name=LocalizedString({"en": "Test Author"}),
         )
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         text = TextInput(
             category_id="category",
@@ -665,7 +675,7 @@ class TestDatabase:
             language="en",
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
         )
-        text_id = await test_database.text.create(text)
+        text_id = await text_database.create(test_database, text)
 
         edition = EditionInput(
             type=EditionType.CRITICAL,
@@ -675,10 +685,10 @@ class TestDatabase:
 
         # Create edition in database
         edition_id = generate_id()
-        await test_database.edition.create(edition, edition_id, text_id, content_length=10)
+        await edition_database.create(test_database, edition, edition_id, text_id, content_length=10)
 
         # Verify we can get raw editions list
-        retrieved_editions = await test_database.edition.get_all(text_id)
+        retrieved_editions = await edition_database.get_all(test_database, text_id)
         assert isinstance(retrieved_editions, list)
         assert len(retrieved_editions) == 1
         assert retrieved_editions[0].id == edition_id
@@ -690,7 +700,7 @@ class TestDatabase:
         person = PersonInput(
             name=LocalizedString({"en": "Test Author"}),
         )
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         text = TextInput(
             category_id="category",
@@ -698,7 +708,7 @@ class TestDatabase:
             language="en",
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
         )
-        text_id = await test_database.text.create(text)
+        text_id = await text_database.create(test_database, text)
 
         # Create first edition (CRITICAL)
         edition1 = EditionInput(
@@ -707,7 +717,7 @@ class TestDatabase:
             colophon="First edition",
         )
         edition1_id = generate_id()
-        await test_database.edition.create(edition1, edition1_id, text_id, content_length=10)
+        await edition_database.create(test_database, edition1, edition1_id, text_id, content_length=10)
 
         # Create second edition (DIPLOMATIC - requires bdrc)
         edition2 = EditionInput(
@@ -720,12 +730,12 @@ class TestDatabase:
         edition2_pagination = PaginationInput(
             volumes=[Volume(pages=[Page(reference="1a", lines=[Span(start=0, end=1)])])]
         )
-        await test_database.edition.create(
-            edition2, edition2_id, text_id, content_length=10, pagination=edition2_pagination
+        await edition_database.create(
+            test_database, edition2, edition2_id, text_id, content_length=10, pagination=edition2_pagination
         )
 
         # Retrieve all editions
-        retrieved_editions = await test_database.edition.get_all(text_id)
+        retrieved_editions = await edition_database.get_all(test_database, text_id)
         assert len(retrieved_editions) == 2
 
         # Verify both editions are present
@@ -748,7 +758,7 @@ class TestDatabase:
 
         # Should raise DataValidationError for non-existent text
         with pytest.raises(DataValidationError, match="Text nonexistent-id does not exist"):
-            await test_database.edition.create(edition, generate_id(), "nonexistent-id", content_length=10)
+            await edition_database.create(test_database, edition, generate_id(), "nonexistent-id", content_length=10)
 
 
     async def test_create_edition_with_source(self, test_database):
@@ -757,7 +767,7 @@ class TestDatabase:
         person = PersonInput(
             name=LocalizedString({"en": "Test Author"}),
         )
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         text = TextInput(
             category_id="category",
@@ -765,7 +775,7 @@ class TestDatabase:
             language="en",
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
         )
-        text_id = await test_database.text.create(text)
+        text_id = await text_database.create(test_database, text)
 
         # Create edition with source
         edition = EditionInput(
@@ -774,10 +784,10 @@ class TestDatabase:
             colophon="Test colophon",
         )
         edition_id = generate_id()
-        await test_database.edition.create(edition, edition_id, text_id, content_length=10)
+        await edition_database.create(test_database, edition, edition_id, text_id, content_length=10)
 
         # Retrieve and verify source is returned
-        retrieved = await test_database.edition.get(edition_id)
+        retrieved = await edition_database.get(test_database, edition_id)
         assert retrieved.id == edition_id
         assert retrieved.source == "BDRC Library"
         assert retrieved.colophon == "Test colophon"
@@ -790,7 +800,7 @@ class TestDatabase:
         person = PersonInput(
             name=LocalizedString({"en": "Test Author"}),
         )
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         text = TextInput(
             category_id="category",
@@ -798,17 +808,17 @@ class TestDatabase:
             language="en",
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
         )
-        text_id = await test_database.text.create(text)
+        text_id = await text_database.create(test_database, text)
 
         # Create edition without source
         edition = EditionInput(
             type=EditionType.CRITICAL,
         )
         edition_id = generate_id()
-        await test_database.edition.create(edition, edition_id, text_id, content_length=10)
+        await edition_database.create(test_database, edition, edition_id, text_id, content_length=10)
 
         # Retrieve and verify source is None
-        retrieved = await test_database.edition.get(edition_id)
+        retrieved = await edition_database.get(test_database, edition_id)
         assert retrieved.id == edition_id
         assert retrieved.source is None
         assert retrieved.type == EditionType.CRITICAL
@@ -820,7 +830,7 @@ class TestDatabase:
         person = PersonInput(
             name=LocalizedString({"en": "Test Author"}),
         )
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         # Create text input (not yet in database)
         text = TextInput(
@@ -840,24 +850,22 @@ class TestDatabase:
         # Create both in same transaction
         edition_id = generate_id()
         text_id = generate_id()
-        await test_database.edition.create(
-            edition, edition_id, text_id, content_length=10, text=text
-        )
+        await edition_database.create(test_database, edition, edition_id, text_id, content_length=10, text=text)
 
         # Verify text was created
-        retrieved_text = await test_database.text.get(text_id)
+        retrieved_text = await text_database.get(test_database, text_id)
         assert retrieved_text.id == text_id
         assert retrieved_text.title.root["en"] == "New text Created With Edition"
         assert len(retrieved_text.contributions) == 1
 
         # Verify edition was created and linked
-        retrieved_edition = await test_database.edition.get(edition_id)
+        retrieved_edition = await edition_database.get(test_database, edition_id)
         assert retrieved_edition.id == edition_id
         assert retrieved_edition.source == "Test Source"
         assert retrieved_edition.type == EditionType.CRITICAL
 
         # Verify edition is linked to text
-        editions = await test_database.edition.get_all(text_id)
+        editions = await edition_database.get_all(test_database, text_id)
         assert len(editions) == 1
         assert editions[0].id == edition_id
 
@@ -882,16 +890,14 @@ class TestDatabase:
 
         # Should fail due to invalid person in text
         with pytest.raises(DataValidationError, match="nonexistent-person-id"):
-            await test_database.edition.create(
-                edition, edition_id, text_id, content_length=10, text=text
-            )
+            await edition_database.create(test_database, edition, edition_id, text_id, content_length=10, text=text)
 
         # Verify nothing was created (transaction rolled back)
         with pytest.raises(DataNotFoundError):
-            await test_database.text.get(text_id)
+            await text_database.get(test_database, text_id)
 
         with pytest.raises(DataNotFoundError):
-            await test_database.edition.get(edition_id)
+            await edition_database.get(test_database, edition_id)
 
 
     async def test_create_edition_with_translation_text(self, test_database):
@@ -900,7 +906,7 @@ class TestDatabase:
         person = PersonInput(
             name=LocalizedString({"en": "Author"}),
         )
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         # Create root text first (parent)
         root_text = TextInput(
@@ -909,7 +915,7 @@ class TestDatabase:
             language="en",
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
         )
-        root_text_id = await test_database.text.create(root_text)
+        root_text_id = await text_database.create(test_database, root_text)
 
         # Create translation text input
         translation_text = TextInput(
@@ -931,18 +937,24 @@ class TestDatabase:
         pagination = PaginationInput(
             volumes=[Volume(pages=[Page(reference="1a", lines=[Span(start=0, end=1)])])]
         )
-        await test_database.edition.create(
-            edition, edition_id, translation_id, content_length=10, text=translation_text, pagination=pagination
+        await edition_database.create(
+            test_database,
+            edition,
+            edition_id,
+            translation_id,
+            content_length=10,
+            text=translation_text,
+            pagination=pagination,
         )
 
         # Verify translation text was created with parent link
-        retrieved_text = await test_database.text.get(translation_id)
+        retrieved_text = await text_database.get(test_database, translation_id)
         assert retrieved_text.id == translation_id
         assert retrieved_text.translation_of == root_text_id
         assert retrieved_text.language == "bo"
 
         # Verify edition was created
-        retrieved_edition = await test_database.edition.get(edition_id)
+        retrieved_edition = await edition_database.get(test_database, edition_id)
         assert retrieved_edition.id == edition_id
         assert retrieved_edition.type == EditionType.DIPLOMATIC
 
@@ -954,7 +966,7 @@ class TestSpanDatabase:
     async def _create_test_setup(self, test_database):
         """Helper to create text, edition, segmentation, and segment for testing."""
         person = PersonInput(name=LocalizedString({"en": "Test Author"}))
-        person_id = await test_database.person.create(person)
+        person_id = await person_database.create(test_database, person)
 
         text = TextInput(
             category_id="category",
@@ -962,11 +974,11 @@ class TestSpanDatabase:
             language="en",
             contributions=[PersonContributionInput(type="person", id=person_id, role=ContributorRole.AUTHOR)],
         )
-        text_id = await test_database.text.create(text)
+        text_id = await text_database.create(test_database, text)
 
         edition = EditionInput(type=EditionType.CRITICAL)
         edition_id = generate_id()
-        await test_database.edition.create(edition, edition_id, text_id, content_length=10)
+        await edition_database.create(test_database, edition, edition_id, text_id, content_length=10)
 
         segment_id = generate_id()
         segmentation_id = generate_id()
@@ -975,7 +987,7 @@ class TestSpanDatabase:
                 """
                 MATCH (m:Edition {id: $edition_id})
                 CREATE (m)-[:HAS_SEGMENTATION]->(segmentation:Segmentation {id: $segmentation_id})
-                CREATE (seg:Segment {id: $segment_id})-[:SEGMENT_OF]->(segmentation)
+                CREATE (seg:Segment {id: $segment_id, type: 'paragraph'})-[:SEGMENT_OF]->(segmentation)
                 CREATE (span:Span {start: $start, end: $end})-[:SPAN_OF]->(seg)
                 """,
                 edition_id=edition_id,
@@ -1017,7 +1029,7 @@ class TestSpanDatabase:
             await session.run(
                 """
                 MATCH (m:Edition {id: $edition_id})-[:HAS_SEGMENTATION]->(segmentation:Segmentation)
-                CREATE (seg:Segment {id: $segment_id})-[:SEGMENT_OF]->(segmentation)
+                CREATE (seg:Segment {id: $segment_id, type: 'paragraph'})-[:SEGMENT_OF]->(segmentation)
                 CREATE (span:Span {start: $start, end: $end})-[:SPAN_OF]->(seg)
                 """,
                 edition_id=edition_id,
@@ -1046,109 +1058,91 @@ class TestSpanAdjustmentFunctions:
 
     async def test_continuous_insert_at_position_zero_expands_first_segment(self):
         """Insert at position 0 should expand first continuous span (start=0)."""
-        from database.span_database import _adjust_continuous_for_insert
+        from database.span import _adjust_continuous_for_insert
 
         result = _adjust_continuous_for_insert(start=0, end=10, insert_pos=0, insert_len=5)
         assert result == (0, 15)
 
     async def test_continuous_insert_at_position_zero_shifts_non_first_segment(self):
         """Insert at position 0 should shift continuous spans that don't start at 0."""
-        from database.span_database import _adjust_continuous_for_insert
+        from database.span import _adjust_continuous_for_insert
 
         result = _adjust_continuous_for_insert(start=5, end=15, insert_pos=0, insert_len=5)
         assert result == (10, 20)
 
     async def test_continuous_insert_at_start_boundary_shifts(self):
         """Insert at continuous span start boundary should shift it."""
-        from database.span_database import _adjust_continuous_for_insert
+        from database.span import _adjust_continuous_for_insert
 
         result = _adjust_continuous_for_insert(start=10, end=20, insert_pos=10, insert_len=5)
         assert result == (15, 25)
 
     async def test_continuous_insert_at_end_boundary_expands(self):
         """Insert at continuous span end boundary should expand it."""
-        from database.span_database import _adjust_continuous_for_insert
+        from database.span import _adjust_continuous_for_insert
 
         result = _adjust_continuous_for_insert(start=10, end=20, insert_pos=20, insert_len=5)
         assert result == (10, 25)
 
     async def test_continuous_insert_inside_expands(self):
         """Insert inside continuous span should expand it."""
-        from database.span_database import _adjust_continuous_for_insert
+        from database.span import _adjust_continuous_for_insert
 
         result = _adjust_continuous_for_insert(start=10, end=20, insert_pos=15, insert_len=5)
         assert result == (10, 25)
 
     async def test_continuous_insert_after_unchanged(self):
         """Insert after continuous span should leave it unchanged."""
-        from database.span_database import _adjust_continuous_for_insert
+        from database.span import _adjust_continuous_for_insert
 
         result = _adjust_continuous_for_insert(start=10, end=20, insert_pos=25, insert_len=5)
         assert result == (10, 20)
 
     async def test_annotation_insert_at_start_boundary_shifts(self):
         """Insert at annotation start boundary should shift it."""
-        from database.span_database import _adjust_annotation_for_insert
-
-        result = _adjust_annotation_for_insert(start=10, end=20, insert_pos=10, insert_len=5)
+        result = adjust_annotation_span(10, 20, edit_start=10, edit_end=10, new_len=5)
         assert result == (15, 25)
 
     async def test_annotation_insert_at_end_boundary_unchanged(self):
         """Insert at annotation end boundary should leave it unchanged."""
-        from database.span_database import _adjust_annotation_for_insert
-
-        result = _adjust_annotation_for_insert(start=10, end=20, insert_pos=20, insert_len=5)
+        result = adjust_annotation_span(10, 20, edit_start=20, edit_end=20, new_len=5)
         assert result == (10, 20)
 
     async def test_annotation_insert_inside_expands(self):
         """Insert strictly inside annotation should expand it."""
-        from database.span_database import _adjust_annotation_for_insert
-
-        result = _adjust_annotation_for_insert(start=10, end=20, insert_pos=15, insert_len=5)
+        result = adjust_annotation_span(10, 20, edit_start=15, edit_end=15, new_len=5)
         assert result == (10, 25)
 
     async def test_delete_fully_encompasses_returns_none(self):
         """Delete that fully encompasses span should return None."""
-        from database.span_database import _adjust_span_for_delete
-
-        result = _adjust_span_for_delete(start=10, end=20, del_start=5, del_end=25)
+        result = adjust_annotation_span(10, 20, edit_start=5, edit_end=25, new_len=0)
         assert result is None
 
     async def test_delete_before_shifts_left(self):
         """Delete before span should shift it left."""
-        from database.span_database import _adjust_span_for_delete
-
-        result = _adjust_span_for_delete(start=20, end=30, del_start=5, del_end=10)
+        result = adjust_annotation_span(20, 30, edit_start=5, edit_end=10, new_len=0)
         assert result == (15, 25)
 
     async def test_delete_after_unchanged(self):
         """Delete after span should leave it unchanged."""
-        from database.span_database import _adjust_span_for_delete
-
-        result = _adjust_span_for_delete(start=10, end=20, del_start=25, del_end=30)
+        result = adjust_annotation_span(10, 20, edit_start=25, edit_end=30, new_len=0)
         assert result == (10, 20)
 
     async def test_delete_overlaps_start_trims(self):
         """Delete overlapping start should trim the span and shift."""
-        from database.span_database import _adjust_span_for_delete
-
         # Span (10,20), delete [5,15): del_start <= start < del_end < end
         # Result: (del_start, end - del_len) = (5, 20 - 10) = (5, 10)
-        result = _adjust_span_for_delete(start=10, end=20, del_start=5, del_end=15)
+        result = adjust_annotation_span(10, 20, edit_start=5, edit_end=15, new_len=0)
         assert result == (5, 10)
 
     async def test_delete_overlaps_end_trims(self):
         """Delete overlapping end should trim the span."""
-        from database.span_database import _adjust_span_for_delete
-
-        result = _adjust_span_for_delete(start=10, end=20, del_start=15, del_end=25)
+        result = adjust_annotation_span(10, 20, edit_start=15, edit_end=25, new_len=0)
         assert result == (10, 15)
 
     async def test_delete_inside_shrinks(self):
         """Delete inside span should shrink it."""
-        from database.span_database import _adjust_span_for_delete
-
-        result = _adjust_span_for_delete(start=10, end=30, del_start=15, del_end=20)
+        result = adjust_annotation_span(10, 30, edit_start=15, edit_end=20, new_len=0)
         assert result == (10, 25)
 
     @pytest.mark.parametrize("is_page", [False, True])
@@ -1168,43 +1162,33 @@ class TestSpanAdjustmentFunctions:
         ],
     )
     async def test_continuous_replacement_preserves_lines_and_markers(self, is_page, lines, start, end, new_len, expected):
-        from database.span_database import _adjust_continuous_entities
+        from database.span import _adjust_continuous_entities
 
         assert _adjust_continuous_entities({("collection", "entity", is_page): lines}, start, end, new_len) == expected
 
     async def test_annotation_replace_exact_match_deletes(self):
         """Replace exact match should delete annotation."""
-        from database.span_database import _adjust_annotation_for_replace
-
-        result = _adjust_annotation_for_replace(start=10, end=20, replace_start=10, replace_end=20, new_len=15)
+        result = adjust_annotation_span(10, 20, edit_start=10, edit_end=20, new_len=15)
         assert result is None
 
     async def test_annotation_replace_encompasses_deletes(self):
         """Replace encompassing annotation should delete it."""
-        from database.span_database import _adjust_annotation_for_replace
-
-        result = _adjust_annotation_for_replace(start=10, end=20, replace_start=5, replace_end=25, new_len=10)
+        result = adjust_annotation_span(10, 20, edit_start=5, edit_end=25, new_len=10)
         assert result is None
 
     async def test_replace_partial_overlap_start_trims(self):
         """Replace overlapping start should trim the span."""
-        from database.span_database import _adjust_annotation_for_replace
-
-        result = _adjust_annotation_for_replace(start=10, end=20, replace_start=5, replace_end=15, new_len=3)
+        result = adjust_annotation_span(10, 20, edit_start=5, edit_end=15, new_len=3)
         assert result == (8, 13)
 
     async def test_replace_partial_overlap_end_trims(self):
         """Replace overlapping end should trim the span."""
-        from database.span_database import _adjust_annotation_for_replace
-
-        result = _adjust_annotation_for_replace(start=10, end=20, replace_start=15, replace_end=25, new_len=3)
+        result = adjust_annotation_span(10, 20, edit_start=15, edit_end=25, new_len=3)
         assert result == (10, 18)
 
     async def test_replace_inside_span_adjusts(self):
         """Replace inside span should adjust its size."""
-        from database.span_database import _adjust_annotation_for_replace
-
-        result = _adjust_annotation_for_replace(start=10, end=30, replace_start=15, replace_end=20, new_len=3)
+        result = adjust_annotation_span(10, 30, edit_start=15, edit_end=20, new_len=3)
         assert result == (10, 28)
 
     # Footnotes are empty spans (start == end) in a 10-character text.
@@ -1219,9 +1203,7 @@ class TestSpanAdjustmentFunctions:
         ],
     )
     async def test_footnote_insert(self, point, insert_pos, expected):
-        from database.span_database import _adjust_annotation_for_insert
-
-        assert _adjust_annotation_for_insert(start=point, end=point, insert_pos=insert_pos, insert_len=3) == expected
+        assert adjust_annotation_span(point, point, edit_start=insert_pos, edit_end=insert_pos, new_len=3) == expected
 
     @pytest.mark.parametrize(
         ("point", "del_start", "del_end", "expected"),
@@ -1234,9 +1216,7 @@ class TestSpanAdjustmentFunctions:
         ],
     )
     async def test_footnote_delete(self, point, del_start, del_end, expected):
-        from database.span_database import _adjust_span_for_delete
-
-        assert _adjust_span_for_delete(start=point, end=point, del_start=del_start, del_end=del_end) == expected
+        assert adjust_annotation_span(point, point, edit_start=del_start, edit_end=del_end, new_len=0) == expected
 
     @pytest.mark.parametrize(
         ("point", "replace_start", "replace_end", "expected"),
@@ -1249,14 +1229,7 @@ class TestSpanAdjustmentFunctions:
         ],
     )
     async def test_footnote_replace(self, point, replace_start, replace_end, expected):
-        from database.span_database import _adjust_annotation_for_replace
-
-        assert (
-            _adjust_annotation_for_replace(
-                start=point, end=point, replace_start=replace_start, replace_end=replace_end, new_len=4
-            )
-            == expected
-        )
+        assert adjust_annotation_span(point, point, edit_start=replace_start, edit_end=replace_end, new_len=4) == expected
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1270,7 +1243,7 @@ class TestSpanAdjustmentEdgeCases:
         Operation: Insert at position 10
         Expected: S1 expands to [0, 15), S2 shifts to [15, 25) - no overlap
         """
-        from database.span_database import _adjust_continuous_for_insert
+        from database.span import _adjust_continuous_for_insert
 
         s1_result = _adjust_continuous_for_insert(start=0, end=10, insert_pos=10, insert_len=5)
         s2_result = _adjust_continuous_for_insert(start=10, end=20, insert_pos=10, insert_len=5)
@@ -1284,9 +1257,7 @@ class TestSpanAdjustmentEdgeCases:
 
         Operation: Delete [4, 9) on span [4, 9)
         """
-        from database.span_database import _adjust_span_for_delete
-
-        result = _adjust_span_for_delete(start=4, end=9, del_start=4, del_end=9)
+        result = adjust_annotation_span(4, 9, edit_start=4, edit_end=9, new_len=0)
         assert result is None
 
     async def test_delete_across_multiple_spans(self):
@@ -1296,10 +1267,8 @@ class TestSpanAdjustmentEdgeCases:
         Operation: Delete [7, 12) - crosses both spans
         Expected: B2 trims to [4, 7), B3 trims and shifts to [7, 10)
         """
-        from database.span_database import _adjust_span_for_delete
-
-        b2_result = _adjust_span_for_delete(start=4, end=9, del_start=7, del_end=12)
-        b3_result = _adjust_span_for_delete(start=9, end=15, del_start=7, del_end=12)
+        b2_result = adjust_annotation_span(4, 9, edit_start=7, edit_end=12, new_len=0)
+        b3_result = adjust_annotation_span(9, 15, edit_start=7, edit_end=12, new_len=0)
 
         assert b2_result == (4, 7)
         assert b3_result == (7, 10)
@@ -1311,11 +1280,9 @@ class TestSpanAdjustmentEdgeCases:
         Operation: Delete [10, 20) (exactly S2)
         Expected: S1 stays [0, 10), S2 deleted, S3 shifts to [10, 20)
         """
-        from database.span_database import _adjust_span_for_delete
-
-        s1_result = _adjust_span_for_delete(start=0, end=10, del_start=10, del_end=20)
-        s2_result = _adjust_span_for_delete(start=10, end=20, del_start=10, del_end=20)
-        s3_result = _adjust_span_for_delete(start=20, end=30, del_start=10, del_end=20)
+        s1_result = adjust_annotation_span(0, 10, edit_start=10, edit_end=20, new_len=0)
+        s2_result = adjust_annotation_span(10, 20, edit_start=10, edit_end=20, new_len=0)
+        s3_result = adjust_annotation_span(20, 30, edit_start=10, edit_end=20, new_len=0)
 
         assert s1_result == (0, 10)
         assert s2_result is None
@@ -1330,11 +1297,9 @@ class TestSpanAdjustmentEdgeCases:
         Operation: Delete [5, 15) (partial S1, partial S2)
         Expected: S1 [0, 5), S2 [5, 10), S3 [10, 20)
         """
-        from database.span_database import _adjust_span_for_delete
-
-        s1_result = _adjust_span_for_delete(start=0, end=10, del_start=5, del_end=15)
-        s2_result = _adjust_span_for_delete(start=10, end=20, del_start=5, del_end=15)
-        s3_result = _adjust_span_for_delete(start=20, end=30, del_start=5, del_end=15)
+        s1_result = adjust_annotation_span(0, 10, edit_start=5, edit_end=15, new_len=0)
+        s2_result = adjust_annotation_span(10, 20, edit_start=5, edit_end=15, new_len=0)
+        s3_result = adjust_annotation_span(20, 30, edit_start=5, edit_end=15, new_len=0)
 
         assert s1_result == (0, 5)
         assert s2_result == (5, 10)
@@ -1345,7 +1310,7 @@ class TestSpanAdjustmentEdgeCases:
 
 
     async def test_independent_collections_choose_their_own_replacement_owner(self):
-        from database.span_database import _adjust_continuous_entities
+        from database.span import _adjust_continuous_entities
 
         entities = {
             ("segmentation", "a1", False): [("a1", 0, 20)],
@@ -1365,10 +1330,8 @@ class TestSpanAdjustmentEdgeCases:
         Operation: Delete [12, 18)
         Expected: N1 trims to [5, 12), N2 shrinks to [10, 14)
         """
-        from database.span_database import _adjust_span_for_delete
-
-        n1_result = _adjust_span_for_delete(start=5, end=15, del_start=12, del_end=18)
-        n2_result = _adjust_span_for_delete(start=10, end=20, del_start=12, del_end=18)
+        n1_result = adjust_annotation_span(5, 15, edit_start=12, edit_end=18, new_len=0)
+        n2_result = adjust_annotation_span(10, 20, edit_start=12, edit_end=18, new_len=0)
 
         assert n1_result == (5, 12)
         assert n2_result == (10, 14)
@@ -1380,45 +1343,35 @@ class TestSpanAdjustmentEdgeCases:
         Operation: Delete [5, 25)
         Expected: Outer shrinks to [0, 20), Inner deleted
         """
-        from database.span_database import _adjust_span_for_delete
-
-        outer_result = _adjust_span_for_delete(start=0, end=40, del_start=5, del_end=25)
-        inner_result = _adjust_span_for_delete(start=10, end=20, del_start=5, del_end=25)
+        outer_result = adjust_annotation_span(0, 40, edit_start=5, edit_end=25, new_len=0)
+        inner_result = adjust_annotation_span(10, 20, edit_start=5, edit_end=25, new_len=0)
 
         assert outer_result == (0, 20)
         assert inner_result is None
 
     async def test_annotation_insert_before_shifts(self):
         """Insert before annotation should shift it."""
-        from database.span_database import _adjust_annotation_for_insert
-
-        result = _adjust_annotation_for_insert(start=10, end=20, insert_pos=5, insert_len=5)
+        result = adjust_annotation_span(10, 20, edit_start=5, edit_end=5, new_len=5)
         assert result == (15, 25)
 
     async def test_annotation_insert_after_unchanged(self):
         """Insert after annotation should leave it unchanged."""
-        from database.span_database import _adjust_annotation_for_insert
-
-        result = _adjust_annotation_for_insert(start=10, end=20, insert_pos=25, insert_len=5)
+        result = adjust_annotation_span(10, 20, edit_start=25, edit_end=25, new_len=5)
         assert result == (10, 20)
 
     async def test_continuous_insert_before_shifts(self):
         """Insert before continuous span should shift it."""
-        from database.span_database import _adjust_continuous_for_insert
+        from database.span import _adjust_continuous_for_insert
 
         result = _adjust_continuous_for_insert(start=10, end=20, insert_pos=5, insert_len=5)
         assert result == (15, 25)
 
     async def test_replace_before_shifts(self):
         """Replace before span should shift it by delta."""
-        from database.span_database import _adjust_annotation_for_replace
-
-        result = _adjust_annotation_for_replace(start=20, end=30, replace_start=5, replace_end=10, new_len=3)
+        result = adjust_annotation_span(20, 30, edit_start=5, edit_end=10, new_len=3)
         assert result == (18, 28)
 
     async def test_replace_after_unchanged(self):
         """Replace after span should leave it unchanged."""
-        from database.span_database import _adjust_annotation_for_replace
-
-        result = _adjust_annotation_for_replace(start=10, end=20, replace_start=25, replace_end=30, new_len=3)
+        result = adjust_annotation_span(10, 20, edit_start=25, edit_end=30, new_len=3)
         assert result == (10, 20)

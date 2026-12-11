@@ -175,6 +175,7 @@ GET /v2/segments/{segment_id}/related
 | `text_id` | string | query | No | - | Filter related segments to one text |
 | `edition_id` | string | query | No | - | Filter related segments to one edition |
 | `language` | string | query | No | - | Filter related segments by text language code |
+| `license` | string | query | No | - | Repeatable; keeps related segments whose text has any listed license, e.g. `license=cc0&license=cc-by`. One of `cc0`, `public`, `cc-by`, `cc-by-sa`, `cc-by-nd`, `cc-by-nc`, `cc-by-nc-sa`, `cc-by-nc-nd`, `copyrighted`, `unknown`. The source segment's own license does not matter |
 
 **Response: 200 OK**
 
@@ -205,7 +206,7 @@ GET /v2/segments/{segment_id}/related
 
 **Error Responses:**
 - `401 Unauthorized`: Missing or invalid API key in deployed environments
-- `422 Validation Error`: Invalid `limit` or `offset`
+- `422 Validation Error`: Invalid `limit` or `offset`, or unknown `license`
 - `500 Server Error`: Internal server error
 
 If the segment ID does not exist, this endpoint returns an empty paginated response instead of `404`.
@@ -219,6 +220,11 @@ curl -X GET "https://dev.library.webuddhist.com/api/v2/segments/SEG001/related" 
 
 ```bash
 curl -X GET "https://dev.library.webuddhist.com/api/v2/segments/SEG001/related?text_id=TXT456&language=en" \
+  -H "X-API-Key: your_api_key"
+```
+
+```bash
+curl -X GET "https://dev.library.webuddhist.com/api/v2/segments/SEG001/related?license=cc0&license=cc-by" \
   -H "X-API-Key: your_api_key"
 ```
 
@@ -271,4 +277,4 @@ curl -X DELETE "https://dev.library.webuddhist.com/api/v2/segments/SEG001/tags/T
 **Developer Notes:**
 - Implemented in `routers/segments.py`.
 - Segment response models live in `models/annotation.py`.
-- Content search is implemented in `routers/content_search.py` and `content_search/service.py`, with response models in `models/content_search.py`.
+- Content search is implemented in `routers/content_search.py` and `search/content.py`, with response models in `models/content_search.py`.

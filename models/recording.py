@@ -8,17 +8,12 @@ from .base import LocalizedString, NonEmptyStr, OpenPechaModel, PatchModel
 from .enums import AudioFormat
 
 
-class RecordingBase(OpenPechaModel):
-    """One audio file of an Audio. `title` names the version, for example "With music"."""
+class RecordingInput(OpenPechaModel):
+    """One file of an audio take. `title` names the version, for example "With music"."""
 
     title: LocalizedString | None = None
     duration_ms: int | None = Field(default=None, ge=0)
-
-
-class RecordingInput(RecordingBase):
-    edition_id: NonEmptyStr | None = Field(
-        default=None, description="Edition the recording follows; needed before cues can be added"
-    )
+    edition_id: NonEmptyStr = Field(description="Edition of the recited text that this recording follows.")
 
 
 class RecordingPatch(PatchModel):
@@ -26,20 +21,12 @@ class RecordingPatch(PatchModel):
     duration_ms: int | MISSING = Field(default=MISSING, ge=0)
 
 
-class RecordingOutput(RecordingBase):
+class RecordingOutput(RecordingInput):
     id: NonEmptyStr
     audio_id: NonEmptyStr
     text_id: NonEmptyStr
-    edition_id: NonEmptyStr | None = None
     format: AudioFormat
     size_bytes: int
-
-
-class RecordingAudioUrl(OpenPechaModel):
-    """A short-lived link to a recording's audio file that any player can open without an API key."""
-
-    url: NonEmptyStr = Field(description="Presigned storage URL; supports range requests and seeking")
-    expires_in: int = Field(description="Seconds until the URL stops working", gt=0)
 
 
 class RecordingCue(OpenPechaModel):
