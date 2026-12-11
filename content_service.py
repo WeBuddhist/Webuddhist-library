@@ -37,6 +37,7 @@ async def create_edition(db: Database, storage: Storage, text_id: str, data: Edi
         segmentation=data.segmentation,
         pagination=data.pagination,
         content_key=key,
+        transliteration_of=data.transliteration_of,
     )
 
 

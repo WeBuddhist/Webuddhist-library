@@ -87,6 +87,17 @@ async def _switch_key(
         raise DataConflictError(f"{label} {node_id} no longer points to {source!r}. Rerun the migration.")
     revision = ", n.revision = n.revision + 1" if label == "Edition" else ""
     await tx.run(f"MATCH (n:{label} {{id: $id}}) SET n.{prop} = $key{revision}", id=node_id, key=destination)
+    if label == "Edition":
+        # The same bytes under a new key: transliterations made from the old key stay current.
+        await tx.run(
+            """
+            MATCH (:Edition {id: $id})<-[link:TRANSLITERATION_OF {content_key: $source}]-(:Edition)
+            SET link.content_key = $key
+            """,
+            id=node_id,
+            source=source,
+            key=destination,
+        )
 
 
 async def relocate_objects(db: Database, storage: RelocationStorage, *, apply: bool = False) -> tuple[int, int]:

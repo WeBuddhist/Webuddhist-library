@@ -23,6 +23,14 @@ relationship_templates:
     target: Edition
     when: {target: *excerpt_edition}
     cardinality: 0
+  transliteration_type: &transliteration_type {properties: {name: transliteration}}
+  transliteration_edition: &transliteration_edition
+    has_outgoing:
+      HAS_TYPE: {target: *transliteration_type}
+  forbid_transliteration_target: &forbid_transliteration_target
+    target: Edition
+    when: {target: *transliteration_edition}
+    cardinality: 0
   critical_edition_per_text: &critical_edition_per_text
     target: Text
     when:
@@ -214,6 +222,11 @@ nodes:
       content_key: *optional_string
       revision: *required_integer
       colophon: *optional_string
+      script:
+        <<: *optional_string
+        description: >-
+          A transliteration edition's script, as an ISO 15924 code such as Latn. Only transliteration
+          editions have one.
       bdrc: *optional_unique_string
       wiki: *optional_unique_string
       id: *required_unique_string
@@ -230,6 +243,10 @@ nodes:
           when: {source: {has_incoming: SPAN_OF}, target: *excerpt_type}
           cardinality: "0..* -> 1"
           description: "An edition with spans attached directly to it must have the excerpt type."
+        - target: EditionType
+          when: {source: {has_outgoing: TRANSLITERATION_OF}, target: *transliteration_type}
+          cardinality: "0..* -> 1"
+          description: "An edition that names a transliteration source must have the transliteration type."
       HAS_INCIPIT_TITLE:
         - <<: *optional_name_bound
           description: >-
@@ -268,6 +285,26 @@ nodes:
           description: "An excerpt must identify exactly one source edition."
         - <<: *forbid_excerpt_target
           description: "An excerpt cannot use another excerpt as its source."
+        - <<: *forbid_transliteration_target
+          description: "An excerpt cannot use a transliteration as its source."
+      TRANSLITERATION_OF:
+        - target: Edition
+          cardinality: "0..* -> 0..1"
+          description: "An edition can transliterate at most one source edition."
+          properties:
+            content_key:
+              <<: *required_string
+              description: >-
+                A transliteration must record the source edition's content_key it was made from. A
+                different current key means the transliteration is stale.
+        - target: Edition
+          when: {source: *transliteration_edition}
+          cardinality: "0..* -> 1"
+          description: "A transliteration must identify exactly one source edition."
+        - <<: *forbid_transliteration_target
+          description: "A transliteration cannot use another transliteration as its source."
+        - <<: *forbid_excerpt_target
+          description: "A transliteration cannot use an excerpt as its source."
 
   Audio:
     properties:

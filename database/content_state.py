@@ -104,7 +104,8 @@ async def touch_annotation(tx: AsyncManagedTransaction, label: LiteralString, an
 
 
 async def lock_connected_editions(tx: AsyncManagedTransaction, edition_id: str) -> list[str]:
-    """Content and segment changes alter the alignment views on both ends and the excerpt editions using it."""
+    """Content and segment changes alter the alignment views on both ends, the excerpt editions using it, and
+    whether its transliterations are stale."""
 
     async def connected() -> set[str]:
         result = await tx.run(
@@ -113,7 +114,7 @@ async def lock_connected_editions(tx: AsyncManagedTransaction, edition_id: str) 
                   -[:ALIGNED_TO]-(:Segment)-[:SEGMENT_OF]->(:Segmentation)<-[:HAS_SEGMENTATION]-(e:Edition)
             RETURN e.id AS id
             UNION
-            MATCH (:Edition {id: $id})<-[:EXCERPT_OF]-(e:Edition)
+            MATCH (:Edition {id: $id})<-[:EXCERPT_OF|TRANSLITERATION_OF]-(e:Edition)
             RETURN e.id AS id
         """,
             id=edition_id,

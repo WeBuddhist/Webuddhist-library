@@ -2,6 +2,7 @@ from typing import TYPE_CHECKING, LiteralString
 
 from neo4j.exceptions import ResultNotSingleError
 
+from database import transliteration
 from database.content_state import advance_revision, lock_connected_editions, touch_edition
 from database.cypher import segment_lines
 from database.database import Database
@@ -81,6 +82,7 @@ FINISH
 async def add(tx: AsyncManagedTransaction, edition_id: str, segmentation: SegmentationInput) -> str:
     state = await touch_edition(tx, edition_id)
     state.validate_span(segmentation.max_end)
+    await transliteration.validate_segmentation(tx, edition_id, segmentation)
     segmentation_id = generate_id()
     segments_data = [seg.model_dump(mode="json") | {"id": generate_id()} for seg in segmentation.segments]
     metadata = [{"id": generate_id(), "name": segmentation.metadata.name}] if segmentation.metadata else []
@@ -122,6 +124,11 @@ async def _segments(
 async def delete_by_edition(tx: AsyncManagedTransaction, edition_id: str) -> None:
     related = await lock_connected_editions(tx, edition_id)
     await touch_edition(tx, edition_id)
+    if users := await transliteration.transliterations_of(tx, edition_id):
+        raise DataConflictError(
+            f"The segmentation of edition '{edition_id}' cannot be deleted while transliteration edition(s) "
+            f"{', '.join(users)} match its segment references"
+        )
     for related_id in related:
         await advance_revision(tx, related_id)
     await tx.run(DELETE_BY_EDITION_ID_QUERY, edition_id=edition_id)

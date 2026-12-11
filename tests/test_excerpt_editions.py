@@ -203,6 +203,7 @@ UNPROJECTED_READS = {
     "/alignments": "not projected yet",
     "/alignments/{target_edition_id}": "not projected yet",
     "/pagination": "not projected yet",
+    "/transliterations": "an excerpt cannot be a transliteration source, so it has none",
 }
 
 

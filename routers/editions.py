@@ -4,7 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Query, status
 
 from content_service import edit_content, read_content, sign_edition_content_url
-from database import alignment, edition, recording
+from database import alignment, edition, recording, transliteration
 from database.annotation import bibliographic, mark, pagination, segmentation, table_of_contents
 from database.annotation import note as note_database
 from dependencies import DatabaseDep, StorageDep
@@ -27,7 +27,7 @@ from models.annotation import (
     TableOfContentsOutput,
 )
 from models.content_operation import ContentOperation
-from models.edition import EditionOutput
+from models.edition import EditionOutput, ScriptCode
 from models.enums import NoteType
 from models.recording import RecordingOutput
 from models.requests import AnnotationSegmentsPaginationParams
@@ -283,6 +283,40 @@ async def get_recordings(edition_id: EditionId, db: DatabaseDep) -> list[Recordi
 async def get_related_editions(edition_id: EditionId, db: DatabaseDep) -> list[EditionOutput]:
     logger.info("Finding related editions for edition ID: %s", edition_id)
     return await edition.get_related(db, edition_id)
+
+
+@router.get(
+    "/{edition_id}/transliterations",
+    summary="Get edition transliterations",
+    description=(
+        "List the transliteration editions that render this edition, such as stored phonetics. Each one's "
+        "segments carry the reference of the segment they render, and `transliteration_of.stale` is true when "
+        "this edition's content changed after the transliteration was made."
+    ),
+)
+async def get_transliterations(
+    edition_id: EditionId,
+    db: DatabaseDep,
+    script: Annotated[
+        ScriptCode | None, Query(description="Only transliterations in this ISO 15924 script, such as Latn")
+    ] = None,
+) -> list[EditionOutput]:
+    return await edition.get_transliterations(db, edition_id, script)
+
+
+@router.post(
+    "/{edition_id}/transliteration/confirm",
+    summary="Confirm a transliteration",
+    description=(
+        "Mark a transliteration edition as matching its source edition's current content, so "
+        "`transliteration_of.stale` becomes false. After the source's content changes, update the "
+        "transliteration if needed, then confirm it. Returns `409`, listing them, while any of its segments names "
+        "a reference the source no longer has, and `422` for an edition that is not a transliteration."
+    ),
+)
+async def confirm_transliteration(edition_id: EditionId, db: DatabaseDep) -> EditionOutput:
+    await transliteration.confirm(db, edition_id)
+    return await edition.get(db, edition_id=edition_id)
 
 
 @router.delete(

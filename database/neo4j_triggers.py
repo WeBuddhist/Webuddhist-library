@@ -197,9 +197,93 @@ _TOC_INVALID = """
     }
 """
 
+_TRANSLITERATION_TYPE = "(:EditionType {name: 'transliteration'})"
+
+
+def _transliteration_triggers() -> list[Trigger]:
+    """A transliteration renders its source segment by segment, matched only by each segment's reference."""
+    editions = _trigger(
+        f"{_CHANGED_NODES} UNWIND changedNodes AS node WITH DISTINCT node WHERE node:Edition",
+        "MATCH (node:Edition)",
+        Check(
+            "enforce_transliteration_script",
+            "A transliteration edition, and only a transliteration edition, must have a script: an ISO 15924 code "
+            "such as Latn.",
+            f"""CASE WHEN EXISTS {{ (node)-[:HAS_TYPE]->{_TRANSLITERATION_TYPE} }}
+                THEN NOT coalesce(toStringOrNull(node.script) =~ '[A-Z][a-z]{{3}}', false)
+                ELSE node.script IS NOT NULL END""",
+        ),
+        Check(
+            "enforce_transliteration_same_text",
+            "A transliteration and its source edition must belong to the same text.",
+            """EXISTS { (node)-[:TRANSLITERATION_OF]->(source:Edition)
+                WHERE NOT EXISTS { (node)-[:EDITION_OF]->(:Text)<-[:EDITION_OF]-(source) } }""",
+        ),
+        name="enforce_transliteration_edition",
+    )
+    # Recheck a transliteration's segments when they, their edition, the link, or the source change. A stale
+    # transliteration (made from older source content) may name segments the source no longer has until confirmed.
+    segments = _trigger(
+        f"""
+        {_CHANGED_NODES}
+        UNWIND changedNodes AS n
+        CALL (n) {{
+            MATCH (n)-[:SEGMENT_OF*0..1]->(:Segmentation)<-[:HAS_SEGMENTATION]-(e:Edition) RETURN e
+          UNION
+            MATCH (e:Edition) WHERE e = n RETURN e
+        }}
+        // Many changed segments share one edition: narrow before listing its segments, or the rows multiply.
+        WITH DISTINCT e
+        CALL (e) {{
+            MATCH (e)-[:TRANSLITERATION_OF]->(source:Edition) RETURN e AS transliteration, source
+          UNION
+            MATCH (transliteration:Edition)-[:TRANSLITERATION_OF]->(e) RETURN transliteration, e AS source
+        }}
+        WITH DISTINCT transliteration, source
+        MATCH (transliteration)-[link:TRANSLITERATION_OF]->(source),
+              (transliteration)-[:HAS_SEGMENTATION]->(:Segmentation)<-[:SEGMENT_OF]-(node:Segment)
+        WITH node, source, link.content_key = source.content_key AS current
+        """,
+        """
+        MATCH (transliteration:Edition)-[link:TRANSLITERATION_OF]->(source:Edition),
+              (transliteration)-[:HAS_SEGMENTATION]->(:Segmentation)<-[:SEGMENT_OF]-(node:Segment)
+        WITH node, source, link.content_key = source.content_key AS current
+        """,
+        Check(
+            "enforce_transliteration_segment_reference",
+            "Each transliteration segment must have a reference, and unless the transliteration is stale, it must be "
+            "the reference of a segment of its source edition.",
+            """node.reference IS NULL OR (coalesce(current, false) AND NOT EXISTS {
+                (source)-[:HAS_SEGMENTATION]->(:Segmentation)<-[:SEGMENT_OF]-(match:Segment)
+                WHERE match.reference = node.reference })""",
+        ),
+    )
+    references = """COLLECT {
+        MATCH (s:Segment)-[:SEGMENT_OF]->(segmentation) WHERE s.reference IS NOT NULL RETURN s.reference
+    } AS references"""
+    unique = _trigger(
+        f"""
+        {_CHANGED_NODES}
+        UNWIND changedNodes AS n
+        MATCH (n)-[:SEGMENT_OF*0..1]->(segmentation:Segmentation)
+        WITH DISTINCT segmentation
+        WITH segmentation, {references}
+        """,
+        f"MATCH (segmentation:Segmentation) WITH segmentation, {references}",
+        Check(
+            "enforce_segment_reference_unique",
+            "Segment references must be unique within a segmentation.",
+            "size(references) <> size(apoc.coll.toSet(references))",
+        ),
+        id_expression="coalesce(toStringOrNull(segmentation.id), elementId(segmentation))",
+    )
+    return [editions, segments, unique]
+
+
 TRIGGERS = [
     *_relationship_triggers(),
     _property_trigger(),
+    *_transliteration_triggers(),
     _trigger(
         f"""
         {_CHANGED_NODES}

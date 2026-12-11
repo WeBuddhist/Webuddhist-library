@@ -85,5 +85,8 @@ class TextOutput(TextBase):
     translations: list[str] = Field(default_factory=list)
     parts: list[str] = Field(default_factory=list)
     editions: list[str] = Field(default_factory=list)
+    transliterations: list[str] = Field(
+        default_factory=list, description="IDs of the text's transliteration editions; they are also in `editions`"
+    )
     audios: list[str] = Field(default_factory=list)
     tag_ids: list[str] = Field(default_factory=list)

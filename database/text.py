@@ -47,6 +47,7 @@ _TEXT_RETURN: LiteralString = f"""
     category_id: [(e)-[:TEXT_OF]->(work:Work)-[:HAS_CATEGORY]->(cat:Category) | cat.id][0],
     license: coalesce([(e)-[:HAS_LICENSE]->(license:LicenseType) | license.name][0], "public"),
     editions: [(e)<-[:EDITION_OF]-(m:Edition) | m.id],
+    transliterations: [(e)<-[:EDITION_OF]-(m:Edition)-[:TRANSLITERATION_OF]->(:Edition) | m.id],
     audios: [(e)<-[:RECITATION_OF]-(a:Audio) | a.id],
     tag_ids: {application_tag_ids("(e)-[:TEXT_OF]->(:Work)")}
 }} AS text

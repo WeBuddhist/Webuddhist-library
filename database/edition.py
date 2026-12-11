@@ -8,7 +8,7 @@ from models.edition import EditionOutput
 from models.enums import EditionType
 from storage import edition_key
 
-from . import excerpt, nomen, span
+from . import excerpt, nomen, span, transliteration
 from . import text as text_database
 from .content_state import ContentState, advance_revision, lock_connected_editions, read_state
 from .locking import lock_nodes
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from neo4j import AsyncManagedTransaction
 
     from models.annotation import PaginationInput, SegmentationInput
-    from models.edition import EditionInput, ExcerptSource
+    from models.edition import EditionInput, ExcerptSource, TransliterationSource
     from models.text import TextInput
 
 DELETE_QUERY: LiteralString = f"""
@@ -33,7 +33,7 @@ FINISH
 """
 _EDITION_RETURN: LiteralString = f"""
 RETURN {{
-    id: m.id, bdrc: m.bdrc, wiki: m.wiki, colophon: m.colophon,
+    id: m.id, bdrc: m.bdrc, wiki: m.wiki, colophon: m.colophon, script: m.script,
     source: [(m)-[:HAS_SOURCE]->(s:Source) | s.name][0],
     type: [(m)-[:HAS_TYPE]->(mt:EditionType) | mt.name][0],
     incipit_title: {nomen.optional_localized_map("(m)-[:HAS_INCIPIT_TITLE]->(:Nomen)")},
@@ -46,6 +46,10 @@ RETURN {{
             RETURN {{start: span.start, end: span.end}}
         }}
     }}][0],
+    transliteration_of: [(m)-[link:TRANSLITERATION_OF]->(source:Edition) | {{
+        edition_id: source.id, stale: link.content_key <> source.content_key
+    }}][0],
+    transliterations: [(m)<-[:TRANSLITERATION_OF]-(transliteration:Edition) | transliteration.id],
     text_id: e.id
 }} as edition
 """
@@ -74,8 +78,16 @@ CALL () {{
     WHERE m.id <> $edition_id
     RETURN m
 }}
+// Transliterations are listed by their own endpoint, never among related editions.
 MATCH (m)-[:EDITION_OF]->(e:Text)
+WHERE NOT EXISTS {{ (m)-[:TRANSLITERATION_OF]->(:Edition) }}
 WITH DISTINCT m, e
+{_EDITION_RETURN}
+"""
+GET_TRANSLITERATIONS_QUERY: LiteralString = f"""
+MATCH (:Edition {{id: $edition_id}})<-[:TRANSLITERATION_OF]-(m:Edition)-[:EDITION_OF]->(e:Text)
+WHERE $script IS NULL OR m.script = $script
+WITH m, e ORDER BY m.script, m.id
 {_EDITION_RETURN}
 """
 CHECK_CREATE_QUERY: LiteralString = """
@@ -90,7 +102,7 @@ OPTIONAL MATCH (it:Nomen {id: $incipit_nomen_id})
 MERGE (mt:EditionType {name: $type})
 CREATE (m:Edition {
     id: $edition_id, bdrc: $bdrc, wiki: $wiki, colophon: $colophon, content_length: $content_length,
-    content_key: $content_key, revision: 0
+    content_key: $content_key, revision: 0, script: $script
 })
 WITH m, e, mt, it
 CREATE (m)-[:EDITION_OF]->(e), (m)-[:HAS_TYPE]->(mt)
@@ -121,6 +133,10 @@ async def delete(tx: AsyncManagedTransaction, edition_id: str) -> None:
     result = await tx.run("RETURN count { (:Recording)-[:FOLLOWS]->(:Edition {id: $id}) } AS followers", id=edition_id)
     if followers := (await result.single(strict=True))["followers"]:
         raise DataConflictError(f"Edition '{edition_id}' cannot be deleted while {followers} recording(s) follow it")
+    if users := await transliteration.transliterations_of(tx, edition_id):
+        raise DataConflictError(
+            f"Edition '{edition_id}' cannot be deleted because transliteration edition(s) {', '.join(users)} render it"
+        )
     if (await read_state(tx, edition_id)).is_excerpt:
         await tx.run(excerpt.DELETE_QUERY, edition_id=edition_id)
     elif users := (await excerpt.excerpt_editions_of(tx, edition_id)):
@@ -166,6 +182,7 @@ async def _create(
         bdrc=edition.bdrc,
         wiki=edition.wiki,
         type=edition.type.value,
+        script=edition.script,
         colophon=edition.colophon,
         incipit_nomen_id=incipit_nomen_id,
         source=edition.source,
@@ -188,8 +205,21 @@ async def get(tx: AsyncManagedTransaction, edition_id: str) -> EditionOutput:
 
 @reading
 async def get_related(tx: AsyncManagedTransaction, edition_id: str) -> list[EditionOutput]:
-    """Find all editions related through alignment or text relationships."""
+    """Find all editions related through alignment or text relationships. Transliterations take no part."""
+    if await transliteration.source_of(tx, edition_id) is not None:
+        return []
     return await fetch_all(tx, GET_RELATED_QUERY, EditionOutput, field="edition", edition_id=edition_id)
+
+
+@reading
+async def get_transliterations(
+    tx: AsyncManagedTransaction, edition_id: str, script: str | None = None
+) -> list[EditionOutput]:
+    """Transliterations rendering this edition, optionally in one script."""
+    await require_node(tx, "Edition", edition_id)
+    return await fetch_all(
+        tx, GET_TRANSLITERATIONS_QUERY, EditionOutput, field="edition", edition_id=edition_id, script=script
+    )
 
 
 @writing
@@ -236,12 +266,15 @@ async def create(
     segmentation: SegmentationInput | None = None,
     content_key: str | None = None,
     excerpt_of: ExcerptSource | None = None,
+    transliteration_of: TransliterationSource | None = None,
 ) -> str:
     if text:
         await text_database.create_in_transaction(tx, text, text_id)
     created_edition_id = await _create(tx, edition, text_id, edition_id, content_length, content_key=content_key)
     if excerpt_of is not None:
         await excerpt.add(tx, created_edition_id, text_id, excerpt_of)
+    if transliteration_of is not None:
+        await transliteration.add(tx, created_edition_id, text_id, transliteration_of)
     if segmentation is not None:
         await segmentation_database.add(tx, created_edition_id, segmentation)
     if pagination is not None:

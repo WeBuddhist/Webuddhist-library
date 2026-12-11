@@ -101,6 +101,7 @@ GET /v2/texts
       "commentaries": [],
       "translations": ["DEF87654321"],
       "editions": ["M12345678"],
+      "transliterations": [],
       "audios": [],
       "tag_ids": ["TAG123"]
     }
@@ -265,6 +266,7 @@ GET /v2/texts/{text_id}
   "translations": ["TR12345678"],
   "parts": ["PT12345678"],
   "editions": ["M12345678"],
+  "transliterations": [],
   "audios": ["AUD12345678"]
 }
 ```
@@ -292,6 +294,7 @@ GET /v2/texts/{text_id}
   "commentaries": [],
   "translations": [],
   "editions": [],
+  "transliterations": [],
   "audios": []
 }
 ```
@@ -301,6 +304,10 @@ GET /v2/texts/{text_id}
 - `404 Not Found`: Text does not exist
 - `401 Unauthorized`: Missing or invalid API key in deployed environments
 - `500 Server Error`: Internal server error
+
+`editions` lists every edition of the text. `transliterations` lists the ones that are
+[transliteration editions](editions-api.md#transliteration-editions), such as stored phonetics; they appear in
+`editions` too.
 
 **Example Usage:**
 
@@ -679,6 +686,7 @@ All fields are optional. Only include fields you want to update.
   "commentaries": [],
   "translations": [],
   "editions": [],
+  "transliterations": [],
   "audios": [],
   "tag_ids": ["TAG123"]
 }

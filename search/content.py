@@ -52,7 +52,8 @@ class ContentSearchService:
             result = await tx.run(
                 """
                 RETURN EXISTS { (:Edition {id: $id})-[:HAS_SEGMENTATION]->(:Segmentation)
-                                <-[:SEGMENT_OF]-(:Segment)<-[:SPAN_OF]-(:Span) } AS eligible
+                                <-[:SEGMENT_OF]-(:Segment)<-[:SPAN_OF]-(:Span) }
+                       AND NOT EXISTS { (:Edition {id: $id})-[:TRANSLITERATION_OF]->(:Edition) } AS eligible
             """,
                 id=edition_id,
             )

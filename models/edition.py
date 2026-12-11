@@ -1,11 +1,16 @@
 from itertools import pairwise
-from typing import Self
+from typing import Annotated, Self
 
 from pydantic import Field, model_validator
 
 from .annotation import Span
 from .base import LocalizedString, NonEmptyStr, OpenPechaModel, _dedupe
 from .enums import EditionType
+
+SCRIPT_CODE_PATTERN = r"^[A-Z][a-z]{3}$"
+type ScriptCode = Annotated[
+    str, Field(pattern=SCRIPT_CODE_PATTERN, description="ISO 15924 script code, such as Latn, Hant or Tibt")
+]
 
 
 class ExcerptSource(OpenPechaModel):
@@ -23,10 +28,23 @@ class ExcerptSource(OpenPechaModel):
         return self
 
 
+class TransliterationSource(OpenPechaModel):
+    """The edition a transliteration renders. Each transliteration segment names a source segment's reference."""
+
+    edition_id: NonEmptyStr
+
+
+class TransliterationOutput(TransliterationSource):
+    stale: bool = Field(description="True when the source edition's content changed after the transliteration was made")
+
+
 class EditionBase(OpenPechaModel):
     bdrc: NonEmptyStr | None = None
     wiki: NonEmptyStr | None = None
     type: EditionType
+    script: ScriptCode | None = Field(
+        default=None, description="For type 'transliteration': the script it is written in, as an ISO 15924 code"
+    )
     source: NonEmptyStr | None = None
     colophon: NonEmptyStr | None = None
     incipit_title: LocalizedString | None = None
@@ -38,6 +56,8 @@ class EditionBase(OpenPechaModel):
             raise ValueError("When type is 'diplomatic', bdrc must be provided")
         if self.type is EditionType.CRITICAL and self.bdrc:
             raise ValueError("When type is 'critical', bdrc should not be provided")
+        if (self.type is EditionType.TRANSLITERATION) != (self.script is not None):
+            raise ValueError("Editions of type 'transliteration', and only they, take a script")
         if self.alt_incipit_titles and self.incipit_title is None:
             raise ValueError("alt_incipit_titles can only be set when incipit_title is also provided")
         return self
@@ -57,3 +77,7 @@ class EditionOutput(EditionBase):
     id: NonEmptyStr
     text_id: NonEmptyStr
     excerpt_of: ExcerptSource | None = None
+    transliteration_of: TransliterationOutput | None = None
+    transliterations: list[str] = Field(
+        default_factory=list, description="IDs of the transliteration editions that render this edition"
+    )
