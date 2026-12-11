@@ -104,7 +104,10 @@ log "Snapshot $snapshot complete"
 # --- 2. S3 (prod keeps running; files for everything in the snapshot already exist) ---
 for prefix in $S3_SYNC_PREFIXES; do
   log "S3 $PROD_S3_BUCKET/$prefix -> $TARGET_S3_BUCKET/$prefix"
-  aws s3 sync "s3://$PROD_S3_BUCKET/$prefix" "s3://$TARGET_S3_BUCKET/$prefix" --only-show-errors
+  # metadata-directive: copy content type and metadata but not object tags. Nothing uses S3 tags, and the
+  # default (copy tags) calls GetObjectTagging on multipart-sized files, which the sync role may not do.
+  aws s3 sync "s3://$PROD_S3_BUCKET/$prefix" "s3://$TARGET_S3_BUCKET/$prefix" --only-show-errors \
+    --copy-props metadata-directive
 done
 
 # --- 3. volume on the target host ---
