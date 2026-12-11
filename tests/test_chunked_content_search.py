@@ -48,6 +48,22 @@ async def test_exact_search_ranks_relevant_passages_before_earlier_offsets(test_
     assert all((item.score > 0 for item in items))
     assert [item.score for item in items] == sorted((item.score for item in items), reverse=True)
 
+async def test_exact_search_returns_in_word_matches_after_word_matches_across_pages(
+    test_database, mock_storage, content_search
+):
+    # One whole-word match, then more in-word matches than one literal-only page holds.
+    content = "needle " + "".join(("xneedlex " + "f" * CHUNK_STEP)[:CHUNK_STEP] for _ in range(30))
+    await indexed(test_database, mock_storage, content_search, content)
+    items = await search_for(content_search, test_database, "needle", limit=100)
+    starts = [item.match_span.start for item in items]
+    # The first chunk matches the phrase, so both of its occurrences come first with a score.
+    assert sorted(starts[:2]) == [0, 8] and all(item.score > 0 for item in items[:2])
+    # The other 29 chunks only contain "needle" inside "xneedlex": two literal-only pages.
+    assert sorted(starts[2:]) == [8 + i * CHUNK_STEP for i in range(1, 30)]
+    assert all(item.score == 0 for item in items[2:])
+    assert all(content[item.match_span.start:item.match_span.end] == "needle" for item in items)
+
+
 async def test_stale_content_and_removed_segmentation_are_filtered(test_database, mock_storage, content_search):
     db, storage, search = (test_database, mock_storage, content_search)
     edition = await indexed(db, storage, search, "original content")
