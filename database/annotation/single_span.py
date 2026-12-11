@@ -79,7 +79,8 @@ class SingleSpanKind[T: SingleSpanAnnotation]:
     def create_query(self) -> LiteralString:
         return f"""
             MATCH (edition:Edition {{id: $edition_id}})
-            MATCH (annotation_type:{self.type_label} {{name: $type}})
+            // The type is an enum value checked by the request model, so create its lookup node if it is missing.
+            MERGE (annotation_type:{self.type_label} {{name: $type}})
             CREATE (annotation:{self.label} {{{self.properties}id: $annotation_id}})-[:{self.edge}]->(edition),
                 (annotation)-[:HAS_TYPE]->(annotation_type),
                 (:Span {{start: $span_start, end: $span_end}})-[:SPAN_OF]->(annotation)
