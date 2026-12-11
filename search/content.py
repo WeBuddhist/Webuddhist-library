@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import aclosing
 from itertools import batched
 from typing import TYPE_CHECKING
@@ -119,48 +119,94 @@ class ContentSearchService:
         if not 1 <= len(query) <= MAX_QUERY_CHARS:
             raise DataValidationError(f"Search query must contain 1-{MAX_QUERY_CHARS} characters")
         documents = occurrences = 0
-        body = _search_body(query, search_type, text_id, edition_id)
-        async with aclosing(self.index.pages(body)) as pages:
-            async for hits in pages:
-                documents += len(hits)
-                if search_type == "exact":
-                    await self._extend_hits(hits, len(query))
-                for batch in batched(
-                    (c for hit in hits for c in _candidates(hit, query, search_type)), 100, strict=False
-                ):
-                    candidates = batch[: MAX_OCCURRENCES - occurrences]
-                    occurrences += len(candidates)
-                    for item in await _join_segments(db, candidates):
-                        if search_type == "similar" and any(
-                            previous.edition_id == item.edition_id
-                            and previous.context_span.start < item.context_span.end
-                            and item.context_span.start < previous.context_span.end
-                            for previous in results
-                        ):
-                            continue
-                        results.append(item)
-                        if len(results) == limit:
+        sources = [self.index.pages(_search_body(query, search_type, text_id, edition_id))]
+        if search_type == "exact":
+            # Chunks whose words match the phrase come first, ranked; chunks that contain the
+            # literal only inside longer words follow. Together they are every literal match.
+            sources.append(self._literal_only_pages(query, text_id, edition_id))
+        for source in sources:
+            async with aclosing(source) as pages:
+                async for hits in pages:
+                    documents += len(hits)
+                    if search_type == "exact":
+                        await self._extend_hits(hits, len(query))
+                    for batch in batched(
+                        (c for hit in hits for c in _candidates(hit, query, search_type)), 100, strict=False
+                    ):
+                        candidates = batch[: MAX_OCCURRENCES - occurrences]
+                        occurrences += len(candidates)
+                        for item in await _join_segments(db, candidates):
+                            if search_type == "similar" and any(
+                                previous.edition_id == item.edition_id
+                                and previous.context_span.start < item.context_span.end
+                                and item.context_span.start < previous.context_span.end
+                                for previous in results
+                            ):
+                                continue
+                            results.append(item)
+                            if len(results) == limit:
+                                return results
+                        if occurrences >= MAX_OCCURRENCES:
                             return results
-                    if occurrences >= MAX_OCCURRENCES:
+                    if documents >= MAX_DOCUMENTS:
                         return results
-                if len(hits) < CANDIDATE_BATCH or documents >= MAX_DOCUMENTS:
-                    return results
+                    if len(hits) < CANDIDATE_BATCH:
+                        break
         return results
+
+    async def _literal_only_pages(
+        self, query: str, text_id: str | None, edition_id: str | None
+    ) -> AsyncGenerator[list[dict]]:
+        """Yield pages of chunks that contain the literal but not the phrase.
+
+        Each request stops after one page instead of checking every matching chunk, so later
+        pages exclude the chunks already returned rather than resuming a scroll.
+        """
+        seen: list[str] = []
+        while True:
+            response = await self.index.search(_literal_only_body(query, text_id, edition_id, seen))
+            hits = response["hits"]["hits"]
+            for hit in hits:
+                hit["_score"] = 0.0  # Literal-only matches carry no phrase relevance.
+            if hits:
+                yield hits
+            if len(hits) < CANDIDATE_BATCH:
+                return
+            seen.extend(hit["_id"] for hit in hits)
+
+
+def _phrase(query: str) -> dict:
+    return {"match_phrase": {"content.analyzed": {"query": query}}}
+
+
+def _literal_only_body(query: str, text_id: str | None, edition_id: str | None, exclude_ids: Sequence[str]) -> dict:
+    literal = (
+        query[: min(CHUNK_OVERLAP, LITERAL_PREFIX_CHARS)].replace("\\", "\\\\").replace("*", "\\*").replace("?", "\\?")
+    )
+    excluded = [_phrase(query)]
+    if exclude_ids:
+        excluded.append({"ids": {"values": list(exclude_ids)}})
+    return {
+        "size": CANDIDATE_BATCH,
+        # Without a total count, OpenSearch stops checking chunks once a page is full. The
+        # wildcard stays a scoring clause: as a filter, its query-cache fill would check every
+        # chunk's 4000 characters (about 1.3 ms each).
+        "track_total_hits": False,
+        "query": {
+            "bool": {
+                "must": [{"wildcard": {"content": {"value": f"*{literal}*"}}}],
+                "filter": term_filters(text_id=text_id, edition_id=edition_id),
+                "must_not": excluded,
+            }
+        },
+    }
 
 
 def _search_body(query: str, search_type: str, text_id: str | None, edition_id: str | None) -> dict:
     filters = term_filters(text_id=text_id, edition_id=edition_id)
     clauses: dict = {"filter": filters}
     if search_type == "exact":
-        literal = (
-            query[: min(CHUNK_OVERLAP, LITERAL_PREFIX_CHARS)]
-            .replace("\\", "\\\\")
-            .replace("*", "\\*")
-            .replace("?", "\\?")
-        )
-        filters.append({"wildcard": {"content": {"value": f"*{literal}*"}}})
-        clauses["should"] = [{"match_phrase": {"content.analyzed": {"query": query}}}]
-        clauses["minimum_should_match"] = 0  # Scoring must not exclude literal-only matches.
+        clauses["must"] = [_phrase(query)]
     else:
         clauses["must"] = [{"match_phrase": {"content.analyzed": {"query": query, "slop": 12}}}]
     body: dict = {

@@ -117,3 +117,53 @@ async def test_service_rejects_query_outside_limits_before_search(query):
     search = ContentSearchService(client=SimpleNamespace(), index_name="test")
     with pytest.raises(DataValidationError, match="Search query must contain 1-10000"):
         await search.search(db=None, query=query, search_type="exact", limit=1)
+
+
+async def test_exact_search_reads_phrase_matches_before_lazy_literal_only_pages(monkeypatch):
+    search = ContentSearchService(client=SimpleNamespace(), index_name="test")
+    phrase_bodies, literal_bodies = [], []
+
+    async def pages(body):
+        phrase_bodies.append(body)
+        yield [hit("a needle here", 0)]
+
+    async def literal_page(body):
+        literal_bodies.append(body)
+        first = len(literal_bodies) == 1
+        return {"hits": {"hits": [dict(hit("xneedlex", 100 + i), _id=f"id-{len(literal_bodies)}-{i}") for i in range(25 if first else 3)]}}
+
+    async def keep_all(db, candidates):
+        return [c["result"] for c in candidates]
+
+    monkeypatch.setattr(search.index, "pages", pages)
+    monkeypatch.setattr(search.index, "search", literal_page)
+    monkeypatch.setattr(service_module, "_join_segments", keep_all)
+    results = await search.search(db=None, query="needle", search_type="exact", limit=100, text_id="text")
+
+    assert [r.edition_id for r in results[:1]] == ["edition-0"] and len(results) == 29
+    assert results[0].score == 1 and all(r.score == 0 for r in results[1:])
+    phrase_query = phrase_bodies[0]["query"]["bool"]
+    assert phrase_query["must"] == [{"match_phrase": {"content.analyzed": {"query": "needle"}}}]
+    assert "wildcard" not in str(phrase_query)
+    first, second = (body["query"]["bool"] for body in literal_bodies)
+    assert all(body["track_total_hits"] is False and "sort" not in body for body in literal_bodies)
+    # A filter-context wildcard would let the query cache check every chunk; it must stay scoring.
+    assert first["must"] == [{"wildcard": {"content": {"value": "*needle*"}}}]
+    assert first["filter"] == [{"term": {"text_id": "text"}}]
+    assert first["must_not"] == [{"match_phrase": {"content.analyzed": {"query": "needle"}}}]
+    assert second["must_not"][1] == {"ids": {"values": [f"id-1-{i}" for i in range(25)]}}
+
+
+async def test_exact_search_skips_literal_only_pages_once_phrase_matches_fill_the_limit(monkeypatch):
+    search = ContentSearchService(client=SimpleNamespace(), index_name="test")
+
+    async def pages(body):
+        yield [hit("needle", i) for i in range(25)]
+
+    async def keep_all(db, candidates):
+        return [c["result"] for c in candidates]
+
+    monkeypatch.setattr(search.index, "pages", pages)
+    monkeypatch.setattr(search.index, "search", AsyncMock(side_effect=AssertionError("literal-only search not needed")))
+    monkeypatch.setattr(service_module, "_join_segments", keep_all)
+    assert len(await search.search(db=None, query="needle", search_type="exact", limit=10)) == 10
