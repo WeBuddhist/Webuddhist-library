@@ -9,6 +9,9 @@ Tests endpoints:
 
 import pytest
 
+from database import text as text_database
+from models.text import TextInput
+
 
 @pytest.mark.asyncio(loop_scope="session")
 class TestLanguagesEndpoints:
@@ -152,3 +155,30 @@ class TestCreateLanguage(TestLanguagesEndpoints):
 
         assert response.status_code == 422
         assert "detail" in response.json()
+
+
+class TestLanguageVariants(TestLanguagesEndpoints):
+    """A variant such as zh-Hant is created like a language and protected while in use"""
+
+    async def test_variant_code_is_unique_ignoring_case(self, client, test_database):
+        created = await client.post("/v2/languages", json={"code": "ZH-Hant", "name": "Chinese (Traditional)"})
+        duplicate = await client.post("/v2/languages", json={"code": "zh-hant", "name": "Duplicate"})
+
+        assert created.json()["code"] == "zh-Hant"
+        assert duplicate.status_code == 422
+
+    async def test_variant_requires_its_language(self, client, test_database):
+        response = await client.post("/v2/languages", json={"code": "xx-Hant", "name": "Unknown"})
+
+        assert response.status_code == 400
+
+    async def test_variant_in_use_cannot_be_deleted(self, client, test_database):
+        await client.post("/v2/languages", json={"code": "zh-Hant", "name": "Chinese (Traditional)"})
+        text_id = await text_database.create(
+            test_database, TextInput(title={"zh": "心經"}, language="zh-Hant", category_id="category")
+        )
+
+        assert (await client.delete("/v2/languages/zh-Hant")).status_code == 409
+        await client.delete(f"/v2/texts/{text_id}")
+        assert "1 variant(s)" in (await client.delete("/v2/languages/zh")).text
+        assert (await client.delete("/v2/languages/zh-Hant")).status_code == 204

@@ -402,7 +402,7 @@ async def test_application_create_strictly_returns_neo4j_id():
 async def test_language_create_strictly_returns_neo4j_id():
     create_result = TrackingResult({"code": "neo4j-language-code"})
     database = FakeDatabase(FakeTransaction({language.CREATE_QUERY: create_result}))
-    returned_id = await language.create(database, "submitted-language-code", "Language")
+    returned_id = await language.create(database, "submitted", "Language")
     assert_strict_neo4j_id(create_result, returned_id, "code")
 
 

@@ -54,7 +54,7 @@ Import a module and alias it when the short name would shadow a local (e.g. `fro
 | [audio.py](../../database/audio.py) | One performance of a text, with its recited text, title, language, license and performers. |
 | [recording.py](../../database/recording.py) | Recording files of an audio, the edition each follows, and their cues. |
 | [person.py](../../database/person.py) | Person CRUD and listing with BDRC/wiki filters; name search uses the catalog search service. |
-| [language.py](../../database/language.py) | Language code creation, deletion, and listing. |
+| [language.py](../../database/language.py) | Language and variant creation, deletion, and listing, and checking the language a text or audio is given. |
 | [category.py](../../database/category.py) | Application-owned categories and parent/child hierarchy. |
 | [tag.py](../../database/tag.py) | Application-owned tags and their attachment to texts and segments. |
 

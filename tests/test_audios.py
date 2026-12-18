@@ -279,6 +279,7 @@ class TestAudiosEndpoints(RecordingHelpers):
         assert (await client.post(f"/v2/texts/{text_id}/audios", json=body)).status_code == 400
         audio_id = await self._create_audio(client, text_id, await self._create_person(test_database))
         assert (await client.patch(f"/v2/audios/{audio_id}", json={"language": "xx"})).status_code == 400
+        assert (await client.patch(f"/v2/audios/{audio_id}", json={"language": "bo-Latn"})).status_code == 400
 
     async def test_title_changes_and_delete_leave_no_orphan_titles(self, client, test_database):
         text_id = await self._text(test_database)

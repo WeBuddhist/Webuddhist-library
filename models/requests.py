@@ -1,3 +1,4 @@
+import re
 from typing import Self
 
 from pydantic import Field, field_validator, model_validator
@@ -6,7 +7,7 @@ from .annotation import (
     PaginationInput,
     SegmentationInput,
 )
-from .base import LanguageFilter, NonEmptyStr, OpenPechaModel
+from .base import LANGUAGE_TAG_PATTERN, LanguageFilter, NonEmptyStr, OpenPechaModel
 from .edition import EditionInput, ExcerptSource, TransliterationSource
 from .enums import EditionType, LicenseType
 
@@ -142,8 +143,14 @@ class EditionRequestModel(OpenPechaModel):
 
 
 class LanguageCreateRequest(OpenPechaModel):
-    code: NonEmptyStr
+    code: NonEmptyStr = Field(description="A language such as zh, or a variant of one such as zh-Hant")
     name: NonEmptyStr
+
+    @model_validator(mode="after")
+    def validate_variant_code(self) -> Self:
+        if "-" in self.code and not re.fullmatch(LANGUAGE_TAG_PATTERN, self.code):
+            raise ValueError("A variant code is a language code followed by subtags, such as zh-Hant or en-US")
+        return self
 
 
 class ApplicationCreateRequest(OpenPechaModel):

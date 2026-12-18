@@ -52,11 +52,11 @@ Validation rules:
 
 - `contributions` must contain at least one entry, and every entry must have role `narrator`, `singer`, or `musician`. AI narrators use `{"type": "ai", "id": "...", "role": "narrator"}`.
 - Referenced persons must already exist; a person can be identified by `id` or `bdrc_id`, but not both.
-- `language` is a BCP 47 tag whose base subtag must exist as a language in the database.
+- `language` is a language or a variant that has been created with `POST /v2/languages`, such as `zh-Hant`. A variant is matched regardless of case and stored as created.
 
 Error responses:
 
-- `400 Bad Request`: Unknown language.
+- `400 Bad Request`: Unknown language or variant.
 - `404 Not Found`: Text does not exist.
 - `422 Validation Error`: Another role, an empty `contributions` list, or an unknown person.
 

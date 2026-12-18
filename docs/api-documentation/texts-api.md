@@ -196,12 +196,16 @@ Accepts the [List All Texts](#list-all-texts) filters except `language`, `title`
 ```json
 [
   { "code": "bo", "name": "Tibetan", "text_count": 42 },
-  { "code": "en", "name": "English", "text_count": 3 }
+  { "code": "zh", "name": "Chinese", "text_count": 5 },
+  { "code": "zh-Hans", "name": "Chinese (Simplified)", "text_count": 2 },
+  { "code": "zh-Hant", "name": "Chinese (Traditional)", "text_count": 3 }
 ]
 ```
 
 - Languages are ordered by `code` and only appear when at least one text matches.
-- `code` is the base language code: texts tagged `en-US` count under `en`. Passing a returned `code` as `language` to `GET /v2/texts` with the same filters returns `text_count` texts.
+- Each language row counts all its texts, including those in its variants: texts tagged `zh-Hant` count under `zh` and also have a `zh-Hant` row of their own. Adding up all rows therefore counts variant texts twice.
+- A variant row appears only when a matching text uses the variant. Its `name` is the variant's name from `/v2/languages`.
+- Passing a returned `code` as `language` to `GET /v2/texts` with the same filters returns `text_count` texts.
 - Translations share the category of the text they translate, so they are counted in that category.
 - No pagination; an unknown `category_id` returns `[]`.
 
@@ -364,7 +368,7 @@ POST /v2/texts
 | Field           | Type   | Description                                    |
 | --------------- | ------ | ---------------------------------------------- |
 | `title`         | object | Localized title (language code → text mapping) |
-| `language`      | string | Primary language code (e.g., "bo", "en")       |
+| `language`      | string | Language code (e.g., "bo", "en") or a created variant (e.g., "zh-Hant") |
 | `category_id`   | string | Required for original texts/commentaries; forbidden for translations |
 
 
@@ -386,6 +390,7 @@ POST /v2/texts
 
 **Validation Rules:**
 
+- `language` is a language or a variant that has been created with [`POST /v2/languages`](languages-api.md#create-new-language); an unknown one returns `400`. A variant is matched regardless of case and stored as created, so `zh-hant` is stored as `zh-Hant`. The same applies when `language` is changed with `PATCH`.
 - `title` must contain a localized title for the text language or its base language. For example, language `bo-x-ewts` can use a `bo` title.
 - A text cannot set both `translation_of` and `commentary_of`.
 - A part (`part_of`) is an original text with its own Work, category, tags and translations, so it cannot also set `translation_of` or `commentary_of`. Its content usually comes from an [excerpt edition](editions-api.md#excerpt-editions) of the whole text's edition. The whole text lists its parts in `parts`.

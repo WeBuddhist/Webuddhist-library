@@ -1,6 +1,7 @@
 import pytest
 
 from database import category as category_database
+from database import language as language_database
 from database import person as person_database
 from database import tag as tag_database
 from database import text as text_database
@@ -418,6 +419,8 @@ class TestCatalogSearch:
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_language_filter_matches_graph_and_catalog(catalog_client, catalog_search, test_database):
+    for code, name in (("en-US", "English (US)"), ("en-GB", "English (UK)")):
+        await language_database.create(test_database, code, name)
     for index, language in enumerate(("en", "en-US", "en-GB", "bo")):
         await text_database.create(test_database, TextInput(title={"en": f"Language parity {index}", language: f"Language parity {index}"}, language=language, category_id="category"))
     await publish_catalog(catalog_search, test_database)

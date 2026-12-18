@@ -2,6 +2,7 @@
 import pytest
 
 from database import edition as edition_database
+from database import language as language_database
 from database import person as person_database
 from database import text as text_database
 from database.repository import iter_id_batches
@@ -226,7 +227,9 @@ class TestDatabase:
         )
         person_id = await person_database.create(test_database, person)
 
-        # Test various language inputs - BCP47 tags should be preserved
+        # Test various language inputs - BCP47 tags should be preserved once their variants exist
+        for code in ("bo-Latn", "zh-Hans-CN", "en-US"):
+            await language_database.create(test_database, code, code)
         test_cases = [
             ("bo-Latn", {"bo-Latn": "བོད་སྐད།", "en": "Tibetan Text Latin"}),
             ("zh-Hans-CN", {"zh-Hans-CN": "中文", "en": "Chinese Text"}),
