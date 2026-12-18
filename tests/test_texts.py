@@ -14,6 +14,7 @@ Requires environment variables:
 import pytest
 
 from database import category
+from database import language as language_database
 from database import person as person_database
 from database import text as text_database
 from models.category import CategoryInput
@@ -508,6 +509,7 @@ class TestGetTextLanguagesV2:
             text = TextInput.model_validate({"title": {language.split("-")[0]: title}, "language": language, **fields})
             return await text_database.create(test_database, text)
 
+        await language_database.create(test_database, "en-US", "English (US)")
         root_id = await create("Root", "bo", category_id="category")
         await create("Second", "bo", category_id="category")
         await create("Translation", "en-US", translation_of=root_id)
@@ -519,10 +521,33 @@ class TestGetTextLanguagesV2:
         assert response.json() == [
             {"code": "bo", "name": "Tibetan", "text_count": 2},
             {"code": "en", "name": "English", "text_count": 1},
+            {"code": "en-US", "name": "English (US)", "text_count": 1},
         ]
         for language in response.json():
             listed = await client.get(f"/v2/texts?category_id=category&language={language['code']}")
             assert len(_items(listed.json())) == language["text_count"]
+
+    async def test_counts_variants(self, client, test_database):
+        await language_database.create(test_database, "zh-Hant", "Chinese (Traditional)")
+        for title, language in (("A", "zh"), ("B", "zh-Hant"), ("C", "zh-hant")):
+            text = TextInput(title={"zh": title}, language=language, category_id="category")
+            await text_database.create(test_database, text)
+
+        response = await client.get("/v2/texts/languages")
+
+        assert response.json() == [
+            {"code": "zh", "name": "Chinese", "text_count": 3},
+            {"code": "zh-Hant", "name": "Chinese (Traditional)", "text_count": 2},
+        ]
+
+    async def test_language_variant_must_exist(self, client, test_database):
+        body = {"title": {"zh": "心經"}, "language": "zh-hant", "category_id": "category"}
+        assert (await client.post("/v2/texts", json=body)).status_code == 400
+
+        await language_database.create(test_database, "zh-Hant", "Chinese (Traditional)")
+        text_id = (await client.post("/v2/texts", json=body)).json()["id"]
+
+        assert (await client.get(f"/v2/texts/{text_id}")).json()["language"] == "zh-Hant"
 
     async def test_counts_languages_within_license(self, client, test_database):
         texts = [("Open", "bo", "public"), ("Closed", "bo", "copyrighted"), ("Closed", "en", "copyrighted")]
@@ -710,6 +735,7 @@ class TestPostTextV2:
         person = PersonInput.model_validate(test_person_data)
         person_id = await person_database.create(test_database, person)
 
+        await language_database.create(test_database, "en-US", "English (US)")
         text_data = {
             "title": {"en-US": "Duplicate BCP47 Title"},
             "language": "en-US",
@@ -1617,6 +1643,8 @@ class TestPatchTextV2:
         text_id = await text_database.create(test_database, text)
 
         patch_data = {"language": "bo-Latn"}
+        assert (await client.patch(f"/v2/texts/{text_id}", json=patch_data)).status_code == 400
+        await language_database.create(test_database, "bo-Latn", "Tibetan (Latin script)")
         response = await client.patch(
             f"/v2/texts/{text_id}",
             json=patch_data,

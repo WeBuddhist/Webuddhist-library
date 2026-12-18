@@ -88,7 +88,7 @@ async def create(tx: AsyncManagedTransaction, text_id: str, audio: AudioInput, a
     await require_node(tx, "Text", text_id)
     await contribution.validate_contribution_references(tx, audio.contributions)
     title_nomen_id = await nomen.create_optional(tx, audio.title.root if audio.title else None)
-    language_code = await language.validated_language_code(tx, audio.language)
+    language_code, language_tag = await language.resolve_tag(tx, audio.language) if audio.language else (None, None)
     created_audio_id = await create_id(
         tx,
         CREATE_QUERY,
@@ -98,7 +98,7 @@ async def create(tx: AsyncManagedTransaction, text_id: str, audio: AudioInput, a
         date=audio.date,
         license=audio.license.value,
         title_nomen_id=title_nomen_id,
-        language=audio.language,
+        language=language_tag,
         language_code=language_code,
     )
     await contribution.create_all(tx, "Audio", created_audio_id, audio.contributions)
@@ -119,8 +119,8 @@ async def update(tx: AsyncManagedTransaction, audio_id: str, patch: AudioPatch) 
     if patch.license is not MISSING:
         await tx.run(UPDATE_LICENSE_QUERY, id=audio_id, license=patch.license.value)
     if patch.language is not MISSING:
-        language_code = await language.validated_language_code(tx, patch.language)
-        await tx.run(UPDATE_LANGUAGE_QUERY, id=audio_id, bcp47=patch.language, language_code=language_code)
+        language_code, language_tag = await language.resolve_tag(tx, patch.language)
+        await tx.run(UPDATE_LANGUAGE_QUERY, id=audio_id, bcp47=language_tag, language_code=language_code)
     if patch.title is not MISSING:
         await nomen.replace(tx, "Audio", audio_id, patch.title.root)
     if patch.contributions is not MISSING:

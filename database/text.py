@@ -4,7 +4,6 @@ from pydantic import MISSING
 
 from errors import DataConflictError, DataValidationError
 from identifier import generate_id
-from models.base import base_language_code
 from models.requests import TextFacetFilter, TextFilter
 from models.responses import TextLanguageResponse
 from models.text import TextBase, TextInput, TextOutput, TextPatch
@@ -96,10 +95,17 @@ GET_ALL_QUERY: LiteralString = f"""
 ORDER BY e.id SKIP $offset LIMIT $limit
 RETURN {_TEXT_RETURN}
 """
+# One row per base language, counting all its texts, and one per variant tag in use, counting the texts with it.
 GET_LANGUAGES_QUERY: LiteralString = f"""
 {_FILTERED_TEXTS}
-MATCH (e)-[:HAS_LANGUAGE]->(l:Language)
-RETURN l.code AS code, l.name AS name, count(DISTINCT e) AS text_count
+MATCH (e)-[r:HAS_LANGUAGE]->(l:Language)
+WITH e, l, toLower(coalesce(r.bcp47, l.code)) AS tag
+UNWIND CASE WHEN tag CONTAINS '-' THEN [null, tag] ELSE [null] END AS variant_tag
+WITH l, variant_tag, count(DISTINCT e) AS text_count
+OPTIONAL MATCH (variant:Language) WHERE toLower(variant.code) = variant_tag
+RETURN coalesce(variant.code, variant_tag, l.code) AS code,
+       coalesce(variant.name, variant_tag, l.name) AS name,
+       text_count
 ORDER BY code
 """
 UPDATE_LICENSE_QUERY: LiteralString = replace_license("Text")
@@ -205,7 +211,7 @@ async def create_in_transaction(
     text_id = text_id or generate_id()
     await _validate_related_text(tx, text)
     await contribution.validate_contribution_references(tx, text.contributions)
-    language_code = await language_database.validated_language_code(tx, text.language)
+    language_code, language_tag = await language_database.resolve_tag(tx, text.language)
     alt_titles = [title.root for title in text.alt_titles or []]
     title_nomen_id = await nomen.create(tx, text.title.root, alt_titles)
     result = await tx.run(
@@ -216,7 +222,7 @@ async def create_in_transaction(
         wiki=text.wiki,
         date=text.date,
         language_code=language_code,
-        bcp47_tag=text.language,
+        bcp47_tag=language_tag,
         title_nomen_id=title_nomen_id,
         translation_of=text.translation_of,
         commentary_of=text.commentary_of,
@@ -255,7 +261,7 @@ async def _validate_related_text(tx: AsyncManagedTransaction, text: TextInput) -
         return
     record = await _get_for_update(tx, target_id, f"Target text '{target_id}' not found")
     target_language = record["text"]["language"]
-    if text.translation_of and target_language == text.language:
+    if text.translation_of and target_language.casefold() == text.language.casefold():
         raise DataValidationError("Translation must have a different language than the target text")
 
 
@@ -360,12 +366,8 @@ async def update(db: Database, text_id: str, patch: TextPatch, application: str 
         if patch.license is not MISSING:
             await tx.run(UPDATE_LICENSE_QUERY, id=text_id, license=patch.license.value)
         if patch.language is not MISSING:
-            await tx.run(
-                UPDATE_LANGUAGE_QUERY,
-                id=text_id,
-                language_code=base_language_code(patch.language),
-                bcp47=patch.language,
-            )
+            language_code, language_tag = await language_database.resolve_tag(tx, patch.language)
+            await tx.run(UPDATE_LANGUAGE_QUERY, id=text_id, language_code=language_code, bcp47=language_tag)
         if patch.category_id is not MISSING:
             await _set_category(
                 tx,

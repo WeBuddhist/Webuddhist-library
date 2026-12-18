@@ -23,6 +23,7 @@ The Languages API provides endpoints to manage language codes and names in the O
 
 - **Language Code**: Short identifier for a language (e.g., "bo", "en", "sa", "zh")
 - **Language Name**: Human-readable name for the language (e.g., "tibetan", "english")
+- **Variant**: A language code followed by subtags, such as `zh-Hant` (Chinese, Traditional script) or `en-US`. A variant is created and listed like a language. Its language is the part before the first dash. A text or audio can only use a variant that has been created, and is linked to the variant's language, so filtering by `zh` also returns `zh-Hant` texts.
 
 ### Common Language Codes
 
@@ -140,7 +141,7 @@ POST /v2/languages
 
 | Field | Type | Required | Constraints | Description |
 |-------|------|----------|-------------|-------------|
-| `code` | string | Yes | minLength: 1 | Language code (e.g., "bo", "en") |
+| `code` | string | Yes | minLength: 1 | Language code (e.g., "bo", "en") or variant code (e.g., "zh-Hant") |
 | `name` | string | Yes | minLength: 1 | Language name |
 
 **Response: 201 Created**
@@ -160,8 +161,9 @@ POST /v2/languages
 | `name` | string | Language name |
 
 **Error Responses:**
+- `400 Bad Request`: The variant's language does not exist
 - `401 Unauthorized`: Missing or invalid API key in deployed environments
-- `422 Validation Error`: Missing fields, empty fields, duplicate code, extra fields, or invalid JSON/body
+- `422 Validation Error`: Missing fields, empty fields, duplicate code (ignoring case), malformed variant code, extra fields, or invalid JSON/body
 - `500 Server Error`: Internal server error
 
 **Example Usage:**
@@ -205,12 +207,14 @@ curl -X POST "https://dev.library.webuddhist.com/api/v2/languages" \
 - Request model: `LanguageCreateRequest`.
 - Response model: `LanguageResponse`.
 - Language codes are free-form non-empty strings; the API does not enforce ISO code membership.
+- A variant code must be a language code followed by subtags of letters and digits, such as `zh-Hant` or `bo-x-ewts`. Its language must exist, and its language part is stored as that language's code, so `ZH-Hant` is stored as `zh-Hant`.
+- Codes are unique regardless of case: `zh-hant` cannot be created when `zh-Hant` exists.
 
 ---
 
 ### Delete Language
 
-Delete a language only if no text or localized text references it.
+Delete a language only if no text or localized text references it, and a variant only if no text or audio uses it. Neither can be deleted while it has variants of its own, such as `zh-Hant` for `zh`.
 
 **Endpoint:**
 ```
@@ -223,7 +227,7 @@ No response body is returned.
 
 **Error Responses:**
 - `404 Not Found`: Language does not exist
-- `409 Conflict`: Language is still referenced by `HAS_LANGUAGE` relationships
+- `409 Conflict`: Language is still referenced by `HAS_LANGUAGE` relationships or has variants, or the variant is still used by a text or audio
 - `401 Unauthorized`: Missing or invalid API key in deployed environments
 
 **Example Usage:**
